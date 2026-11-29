@@ -63,7 +63,7 @@ Arithmetic happens in the ether; width policies (`wrapping`, `saturating`, `trap
 
 <br/>
 
-Targets implement Faber; Faber does not bend to its targets. Official binaries compile from a reference interpreter and readable C to Rust, Go, TypeScript, Metal, and CUDA.
+Targets implement Faber; Faber does not bend to its targets. Faber supports a reference interpreter and readable C, plus targets such as Rust, Go, TypeScript, Metal, and CUDA. GPU targets are for kernels.
 
 </td>
 <td width="50%" valign="top">
@@ -82,7 +82,7 @@ Ships with [`llms.txt`](https://faberlang.dev/llms.txt), [`install.md`](https://
 ## Install
 
 Prebuilt `faber` binaries for **macOS (Apple silicon)** and **Linux (x86_64)**
-include every code generator, not only the ones in the public source:
+include additional code generators beyond those in the public source:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/faberlang/faber/main/install.sh | sh
@@ -118,7 +118,7 @@ faber versions
 | Repository | Role | Notes |
 | --- | --- | --- |
 | [**faberlang/faber**](https://github.com/faberlang/faber) | Public compiler front end, reference runner, Norma standard library, grammar, locale packs, and corpus | `MIT OR Apache-2.0` · does not accept pull requests |
-| [**faberlang/releases**](https://github.com/faberlang/releases) | Official prebuilt `faber` binaries (all targets) & release notes | macOS (`aarch64`) and Linux (`x86_64`) |
+| [**faberlang/releases**](https://github.com/faberlang/releases) | Official prebuilt `faber` binaries & release notes | macOS (`aarch64`) and Linux (`x86_64`) |
 | [**faberlang/homebrew-tap**](https://github.com/faberlang/homebrew-tap) | Homebrew tap (`faberlang/tap/faber`) | Updated automatically per release |
 | [**faberlang/faberlang.dev**](https://github.com/faberlang/faberlang.dev) | Website, language reference, and target maturity matrix | Live at [faberlang.dev](https://faberlang.dev) |
 
