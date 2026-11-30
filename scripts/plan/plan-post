@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""plan-post: the structured steps of .github/plan/run-plan, kept out of shell.
+
+  plan-post plan <claude.json>               print the plan from the planner's structured answer
+  plan-post review <claude.json> <plan-url>  print the review comment; write the verdict to
+                                             $VERDICT_FILE as the very last step
+
+Answers are taken from Claude's structured output (--json-schema), never parsed out of prose. A
+missing or invalid answer exits non-zero and writes no verdict: run-plan reports that as a plan
+that did not complete (infrastructure), never as a verdict.
+Env: REPO, ISSUE, RUN_ID, ROUND.
+"""
+import base64
+import json
+import os
+import sys
+
+VERDICTS = ("clear", "blocking", "split", "needs-operator")
+
+
+def answer(path):
+    raw = json.load(open(path))
+    data = raw.get("structured_output")
+    if data is None:
+        text = raw.get("result", "")
+        try:
+            data = json.loads(text[text.index("{"): text.rindex("}") + 1])
+        except ValueError:
+            return None
+    return data
+
+
+def plan(path):
+    data = answer(path)
+    if not isinstance(data, dict) or not isinstance(data.get("plan"), str) or len(data["plan"].strip()) < 200:
+        sys.exit("the planner gave no valid plan")
+    print(data["plan"].strip())
+
+
+def review(path, plan_url):
+    data = answer(path)
+    ok = (isinstance(data, dict) and data.get("verdict") in VERDICTS and isinstance(data.get("summary"), str)
+          and isinstance(data.get("findings"), list)
+          and all(isinstance(f, dict) and f.get("severity") in ("blocking", "non-blocking") for f in data["findings"]))
+    if not ok:
+        sys.exit("the plan review gave no valid answer")
+    verdict = data["verdict"]
+    blocking = [f for f in data["findings"] if f["severity"] == "blocking"]
+    # A verdict that contradicts its own findings is read the safe way: blocking findings never clear.
+    if verdict == "clear" and blocking:
+        verdict = "blocking"
+    parts = data.get("parts") if isinstance(data.get("parts"), list) else []
+    ok_parts = parts and len(parts) <= 6 and all(isinstance(x, dict) and isinstance(x.get("title"), str) and x["title"].strip()
+                             and isinstance(x.get("brief"), str) and isinstance(x.get("done_when"), list)
+                             and all(isinstance(i, str) for i in x["done_when"]) and isinstance(x.get("after"), list)
+                             and all(type(i) is int and 1 <= i < k + 1 for i in x["after"])
+                             for k, x in enumerate(parts))
+    if verdict == "split" and not ok_parts:
+        verdict = "blocking"  # a split with no usable parts is a plan to redo, never a park for a person
+        data["findings"].append({"severity": "blocking", "title": "Split without usable parts",
+                                 "detail": "The review chose split but gave no valid parts (at most six, each with a "
+                                           "title, done-when, brief and an order naming only earlier parts)."})
+    for x in parts if ok_parts else []:  # each brief bounded, so the record always fits in a comment
+        x["brief"] = x["brief"][:6000]
+    head = {"clear": "no blocking findings: the issue goes to status:ready",
+            "blocking": "blocking findings: the plan goes to another round",
+            "split": "more than one agent job: split into the parts below, worked in order",
+            "needs-operator": "a person must decide before implementation"}[verdict]
+    lines = [f"<!-- plan-outcome: {verdict} run:{os.environ['RUN_ID']} round:{os.environ['ROUND']} -->",
+             f"**Plan review** (round {os.environ['ROUND']}, of [the plan]({plan_url})): {head}.", "",
+             data["summary"].strip(), ""]
+    if verdict == "split":
+        lines += ["**Parts** (created as sub-issues of this issue, in this order):", ""]
+        for k, x in enumerate(parts, 1):
+            after = f" (after part {', '.join(map(str, x['after']))})" if x["after"] else ""
+            lines += [f"{k}. **{x['title'].strip()}**{after}"] + [f"   - [ ] {i}" for i in x["done_when"]]
+        # The parts as data, for the reconciler (base64, so no text in them can end the comment marker).
+        lines += ["", "<!-- plan-parts " + base64.b64encode(json.dumps(parts).encode()).decode() + " -->", ""]
+    if verdict == "needs-operator" and (data.get("questions") or "").strip():
+        lines += ["**Decisions needed:**", "", data["questions"].strip(), ""]
+    for sev in ("blocking", "non-blocking"):
+        for f in (f for f in data["findings"] if f["severity"] == sev):
+            lines.append(f"- **{sev.capitalize()}**: **{f['title'].strip()}** {f['detail'].strip()}")
+    print("\n".join(lines).strip())
+    with open(os.environ["VERDICT_FILE"], "w") as fh:
+        fh.write(verdict)
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "plan":
+        plan(sys.argv[2])
+    elif cmd == "review":
+        review(sys.argv[2], sys.argv[3])
+    else:
+        sys.exit(__doc__)

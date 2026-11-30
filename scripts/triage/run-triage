@@ -1,0 +1,111 @@
+#!/bin/bash
+# run-triage: triage one issue labelled status:triage (the Triage workflow,
+# .github/workflows/triage.yml, on a self-hosted studio runner; dispatched by the reconciler).
+#
+# The operator's per-issue procedure (2026-11-22): read the issue, check it against the live tree
+# and its history, cross-check every other open issue, judge language impact and feasibility, and
+# give one verdict with a confidence. Claude Code runs headless with read-only tools (Read, Grep,
+# Glob, Skill) in a full checkout of main; the job puts the material it cannot fetch itself into
+# .triage/ in the checkout: every other open issue, the git history of each path and commit the
+# issue cites, and the results of the corpus cases it cites (run with the studio's faber). The model
+# answers narrow questions (schema.json, --json-schema); triage-post derives the bucket from the
+# answers by a fixed rule and posts a record that starts
+# `<!-- triage-outcome: <verdict> run:<id> blocked-by:<n,...> -->`. The reconciler
+# reads that marker and moves the issue on. The job changes no labels and no code; a run that could
+# not triage writes `triage-outcome: failed` (infrastructure, never a verdict).
+#
+# Env (from the workflow): ISSUE, REPO, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN, CLAUDE, RUN_ID, RUN_URL.
+# Written for macOS /bin/bash 3.2.
+set -u
+WORK=$(git rev-parse --show-toplevel) || exit 2
+cd "$WORK" || exit 2
+TOOLS=${ORG_TOOLS:-$WORK/.github}
+HERE=$TOOLS/triage
+OUT=$RUNNER_TEMP/triage-$ISSUE
+mkdir -p "$OUT"
+export REPO ISSUE RUN_ID RUN_URL
+SHA=$(git rev-parse HEAD)
+
+failed() {  # $1 = what went wrong
+  rm -rf "$WORK/.triage"
+  echo "::error title=Triage did not complete::$1"
+  gh api "repos/$REPO/issues/$ISSUE/comments" -f body="<!-- triage-outcome: failed run:$RUN_ID blocked-by: -->
+**Triage did not complete:** $1 This is infrastructure, not a verdict on the issue. ([run]($RUN_URL))" >/dev/null
+  exit 2
+}
+
+python3 "$TOOLS/agent/issue-thread" "$REPO" "$ISSUE" > "$OUT/issue.md" || failed "could not read the issue."  # the whole issue (operator 11-25)
+python3 "$HERE/triage-post" material "$WORK/.triage" || failed "could not gather the open issues and the history."
+
+cat > "$OUT/prompt.md" <<EOF
+You triage one open GitHub issue in repository "$REPO" for the operator:
+every issue goes into a bucket, and you supply the facts that decide which. You have read-only tools
+(read, grep, find, ls) at commit $SHA (main); you cannot run anything. \`AGENTS.md\` is in your
+instructions; the tree is ground truth. Only grep \`skills/faberlang/SKILL.md\` or \`skills/faber/SKILL.md\`
+when a specific rule is unclear (do not read either file in full). You may consult the installed
+Shipyard skills \`goal-check\` and \`consequences\` as advisory checklists only; this prompt, its JSON
+schema, and \`AGENTS.md\` strictly override them (read-only; never run commands or mutate GitHub).
+
+The job prepared three files in the checkout:
+- \`.triage/cases.md\`: the corpus cases the issue cites, run just now with a faber built from main
+  (clif-jit, cpu). A pass is evidence the work is done for that case on the CPU path; a fail, that
+  it is not. CPU results say nothing about device (Metal, CUDA) execution.
+- \`.triage/history.md\`: the git history (newest first) of every path and commit the issue cites,
+  with whether each path still exists and which commit deleted it.
+- \`.triage/open-issues.md\`: every other open issue (number, title, labels, created date, body).
+  Grep it by symbol names, diagnostic codes, corpus case names, paths and feature words.
+
+Read the issue in full (what it asks, its "done when", cited files and cases, its original discovery
+date; a "Checked against main" section may be stale), check it against the tree, its history and the
+case results, cross-check the other open issues, and answer each question with evidence. Write every
+answer terse (operator 11-25: air traffic control, not a book): fields and one-line bullets, no prose:
+
+1. Is the asked work already on main (yes / partly / no)? Cite the landing SHAs (the commits that
+   did the work, from .triage/history.md or the issue; the checkout commit $SHA itself proves
+   nothing) and case results.
+   When the issue asks for cases to pass and every one of them passes in .triage/cases.md, that
+   work is done (yes, or partly if other items remain), whatever stale clauses it also carries.
+   An issue entirely replaced by finer open issues counts as yes (name them in refs).
+2. Is its premise still valid? Not valid when what it rests on is gone (deleted files, crates or
+   pin lists, a retired rule such as corpus pins, a superseded architecture), it contradicts a
+   ruling, or its motivating case is a sweep artifact (check_only, no main).
+3. Does it need a change to the Faber language itself (syntax, semantics, visibility)?
+4. Is it clear WHAT is wanted? 5. Is it clear HOW to build it, without a design pass?
+6. Is the remaining work one agent job (about 30 minutes, one pull request that merges alone)?
+7. Must other open issues land first? (an ordering, by number; not a mere relation)
+8. Is there a decision only the operator can make before anything else happens (a ruling, a
+   policy trade-off, a baseline to choose)? Write it as a question with the options and your
+   recommendation. Doubt you can settle by reading or from the case results is not such a question:
+   settle it.
+9. Is it particularly important to implement soon (P0, which jumps the work queue)? Yes only for a
+   regression or wrong result on main, a broken test or pipeline, a correctness bug users hit, or
+   work many open issues wait on; give the evidence. Ordinary features and clean-ups are not P0,
+   however large. Most issues are not.
+
+The bucket then follows by rule: done -> closed as completed; premise gone -> closed as not
+planned; language -> to the operator; an operator question or an unclear ask -> parked with the
+question; more than one job or an unclear how -> plan; else ready (after its prerequisites). So
+answer what is true, not what bucket you prefer. For ready or plan, write scope_note as the
+instruction the next agent or planner needs (what landed, what remains; or how to split). Report
+only what you verified; cite paths and SHAs.
+
+$(cat "$OUT/issue.md")
+EOF
+review() {
+  python3 "$TOOLS/agent/pi-json" --max-seconds 2100 --role triage "$OUT/prompt.md" "$HERE/schema.json" "$OUT/claude.json" 2> "$OUT/claude.err"
+}
+trap 'rm -rf "$WORK/.triage"' EXIT
+review || { tail -c 2000 "$OUT/claude.err"; failed "Triage LLM exited non-zero."; }
+cp "$WORK/.triage/cases.md" "$OUT/cases.md" 2>/dev/null || : > "$OUT/cases.md"
+rm -rf "$WORK/.triage"
+# A ruled language change routes by its other answers, not to "language" (triage-post derive).
+RULED=$(gh api "repos/$REPO/issues/$ISSUE" -q '[.labels[].name] | if index("language:ruled") then "1" else "0" end') \
+  || failed "could not read issue labels."
+export VERDICT_FILE=$OUT/verdict CASES_FILE=$OUT/cases.md RULED
+rm -f "$VERDICT_FILE"
+python3 "$HERE/triage-post" record "$OUT/claude.json" > "$OUT/record.md" && [ -s "$VERDICT_FILE" ] \
+  || failed "the triage gave no valid answer."
+gh api "repos/$REPO/issues/$ISSUE/comments" -f body="$(cat "$OUT/record.md")" >/dev/null \
+  || failed "could not post the triage record."
+echo "triage: $(cat "$VERDICT_FILE")"
+echo "**Triage: $(cat "$VERDICT_FILE").**" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -1,0 +1,43 @@
+name: Org Triage
+
+on:
+  workflow_call:
+    inputs:
+      issue:
+        required: true
+        type: string
+
+jobs:
+  triage:
+    runs-on: [self-hosted, faber-triage]
+    concurrency:
+      group: triage-${{ github.repository }}-${{ inputs.issue }}
+      cancel-in-progress: false
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: faberlang/.github
+          path: _org_tools
+          fetch-depth: 1
+      - name: Prepare lane (main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${LANE_DIR:?this runner is not a lane}"
+          tools="$GITHUB_WORKSPACE/_org_tools/scripts"
+          export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
+          export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          mkdir -p "$LANE_DIR/repos"
+          repo=$(bash "$tools/lane/prepare" "main")
+          { echo "ORG_TOOLS=$tools"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
+      - name: Triage
+        working-directory: ${{ env.REPO_DIR }}
+        env:
+          ISSUE: ${{ inputs.issue }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash "$ORG_TOOLS/triage/run-triage"

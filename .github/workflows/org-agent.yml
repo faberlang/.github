@@ -1,0 +1,74 @@
+name: Org Agent
+
+on:
+  workflow_call:
+    inputs:
+      issue:
+        required: true
+        type: string
+      agent:
+        required: true
+        type: string
+      round:
+        required: false
+        type: string
+        default: "1"
+      feedback:
+        required: false
+        type: string
+        default: ""
+      branch:
+        required: false
+        type: string
+        default: ""
+      mode:
+        required: false
+        type: string
+        default: "implement"
+    secrets:
+      AGENT_TOKEN:
+        required: false
+
+jobs:
+  agent:
+    runs-on: [self-hosted, faber-agent]
+    concurrency:
+      group: agent-${{ github.repository }}-issue-${{ inputs.issue }}
+      cancel-in-progress: false
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: faberlang/.github
+          path: _org_tools
+          fetch-depth: 1
+      - name: Prepare checkout
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          : "${LANE_DIR:?this runner is not a lane}"
+          tools="$GITHUB_WORKSPACE/_org_tools/scripts"
+          export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
+          export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          mkdir -p "$LANE_DIR/repos"
+          repo=$(bash "$tools/lane/prepare" "main")
+          git -C "$repo" remote set-url origin "https://github.com/${{ github.repository }}.git"
+          { echo "ORG_TOOLS=$tools"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
+      - name: Run the agent
+        working-directory: ${{ env.REPO_DIR }}
+        env:
+          ISSUE: ${{ inputs.issue }}
+          AGENT: ${{ inputs.agent }}
+          ROUND: ${{ inputs.round }}
+          FEEDBACK: ${{ inputs.feedback }}
+          BRANCH_IN: ${{ inputs.branch }}
+          MODE: ${{ inputs.mode }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.AGENT_TOKEN || github.token }}
+          DISPATCH_CI: ${{ secrets.AGENT_TOKEN == '' && '1' || '0' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          export AGENT="${AGENT#agent:}"
+          bash "$ORG_TOOLS/agent/run-agent"

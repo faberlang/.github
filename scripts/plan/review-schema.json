@@ -1,0 +1,96 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "summary",
+    "findings"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "clear",
+        "blocking",
+        "split",
+        "needs-operator"
+      ],
+      "description": "clear: an implementation agent can follow the plan in one job. blocking: the plan is wrong or incomplete in a way another planning round can fix. split: the work is more than one agent job. needs-operator: implementation cannot start until a person decides something."
+    },
+    "summary": {
+      "type": "string",
+      "description": "One or two lines: the verdict's reason. Terse (air traffic control, not prose)."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "title",
+          "detail"
+        ],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocking",
+              "non-blocking"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "description": "One line."
+          },
+          "detail": {
+            "type": "string",
+            "description": "One or two lines: what is wrong (file:line) and what the plan should say instead."
+          }
+        }
+      }
+    },
+    "parts": {
+      "type": "array",
+      "description": "For split: the parts in order, each one agent job that merges alone. They become sub-issues of this issue, worked in this order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "done_when",
+          "brief",
+          "after"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "The part's issue title: what it does, in one line."
+          },
+          "done_when": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The part's done-when items, each checkable inside one agent job."
+          },
+          "brief": {
+            "type": "string",
+            "description": "The part's section of the plan, as the brief its agent follows: numbered one-line steps (file, function, change, tests). Terse."
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "1-based numbers of earlier parts that must merge first (an ordering, not a relation)."
+          }
+        }
+      }
+    },
+    "questions": {
+      "type": "string",
+      "description": "For needs-operator: the decisions only a person can make, one line each: the question, the options, the recommendation (Markdown list)."
+    }
+  }
+}

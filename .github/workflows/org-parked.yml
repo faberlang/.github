@@ -1,0 +1,44 @@
+name: Org Parked Resolver
+
+on:
+  workflow_call:
+    inputs:
+      max_issues:
+        required: false
+        type: string
+        default: "5"
+
+jobs:
+  parked:
+    runs-on: [self-hosted, faber-parked]
+    concurrency:
+      group: parked-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: faberlang/.github
+          path: _org_tools
+          fetch-depth: 1
+      - name: Prepare lane (main)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${LANE_DIR:?this runner is not a lane}"
+          tools="$GITHUB_WORKSPACE/_org_tools/scripts"
+          export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
+          export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          mkdir -p "$LANE_DIR/repos"
+          repo=$(bash "$tools/lane/prepare" "main")
+          { echo "ORG_TOOLS=$tools"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
+      - name: Run parked-issue resolver
+        working-directory: ${{ env.REPO_DIR }}
+        env:
+          REPO: ${{ github.repository }}
+          ASSIGNEE: ianzepp
+          GH_TOKEN: ${{ github.token }}
+          MAX_ISSUES: ${{ inputs.max_issues }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 "$ORG_TOOLS/parked/run-parked"
