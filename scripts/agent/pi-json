@@ -127,10 +127,21 @@ def resolve_all(role=None, tier=None):
         )
         if not rows:
             raise RuntimeError(f"no enabled role {role!r} in {MODELS_TOML}")
-        return [
-            (f"{r.get('route') or r['provider']}/{r['model']}", r.get("reasoning", ""), int(r.get("budget_min", 25)) * 60)
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            if r.get("tier") and not r.get("model"):
+                tier_rows = sorted(
+                    (m for m in cfg.get("models", []) if m.get("tier") == r["tier"] and m.get("enabled", True)),
+                    key=lambda m: m.get("order", 99),
+                )
+                if not tier_rows:
+                    raise RuntimeError(f"no enabled model for tier {r['tier']!r} (from role {role!r}) in {MODELS_TOML}")
+                for m in tier_rows:
+                    budget = int(r.get("budget_min") or m.get("budget_min", 30)) * 60
+                    out.append((f"{m.get('route') or m['provider']}/{m['model']}", m.get("reasoning", ""), budget))
+            else:
+                out.append((f"{r.get('route') or r['provider']}/{r['model']}", r.get("reasoning", ""), int(r.get("budget_min", 25)) * 60))
+        return out
     if tier:
         rows = sorted(
             (r for r in cfg.get("models", []) if r.get("tier") == tier and r.get("enabled", True)),
