@@ -1,0 +1,43 @@
+name: Org Faber Idiom Review
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        required: true
+        type: string
+
+jobs:
+  faber-idiom-review:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, faber-review]
+    concurrency:
+      group: faber-idiom-review-${{ github.repository }}-${{ inputs.pr }}
+      cancel-in-progress: true
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: faberlang/.github
+          path: _org_tools
+          fetch-depth: 1
+      - name: Prepare lane (PR #${{ inputs.pr }})
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${LANE_DIR:?this runner is not a lane}"
+          tools="$GITHUB_WORKSPACE/_org_tools/scripts"
+          export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
+          export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          mkdir -p "$LANE_DIR/repos"
+          repo=$(bash "$tools/lane/prepare" "refs/pull/${{ inputs.pr }}/merge")
+          { echo "ORG_TOOLS=$tools"; echo "REVIEW_TOOLS=$tools/review"; echo "REPO_DIR=$repo"; echo "AUDIT_REF=refs/pull/${{ inputs.pr }}/merge"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
+      - name: Audit Faber idioms
+        working-directory: ${{ env.REPO_DIR }}
+        env:
+          PR: ${{ inputs.pr }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 "$ORG_TOOLS/review/run-faber-idiom-review"

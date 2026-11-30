@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""run-faber-idiom-review: T1+ PR auditor for added/modified `.fab` files.
+
+Evaluates `.fab` changes against `skills/faber/canonical-faber/SKILL.md` and
+`skills/faber/references/performance.md` (embedded directly in the prompt).
+Skips immediately (exit 0) when a PR adds or modifies no `.fab` files.
+Blocks the PR (exit 1 + PR review comment + FAIL lines to stdout) when it finds
+non-idiomatic or slow Faber patterns where a proper idiomatic/built-in Faber form exists.
+"""
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+PR = os.environ["PR"]
+REPO = os.environ["REPO"]
+RUN_URL = os.environ.get("RUN_URL", "")
+REVIEW_TOOLS = Path(os.environ.get("REVIEW_TOOLS", ".github/review"))
+RUNNER_TEMP = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
+INLINE_DIFF_CAP = 50000
+
+
+def run(cmd, check=True):
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd[:4])}: {(r.stderr or r.stdout).strip()[:300]}")
+    return r.stdout
+
+
+EXEMPT_PREFIXES = ()
+EXEMPT_SEGMENTS = frozenset({
+    "errors", "error", "invalid", "refusal", "refusals",
+    "diagnostic", "diagnostics", "negative", "reject", "unsupported",
+})
+
+
+def parse_ciignore(text, section):
+    if not text:
+        return []
+    cur = "all"
+    pats = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^\[([a-zA-Z0-9._-]+)\]$", line)
+        if m:
+            cur = m.group(1).lower()
+            continue
+        if cur in ("all", section.lower()):
+            pats.append(line.lstrip("./"))
+    return pats
+
+
+def _glob_to_regex(pat):
+    i, n, out = 0, len(pat), ["^"]
+    while i < n:
+        c = pat[i]
+        if c == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                if i + 2 < n and pat[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def matches_ciignore(path, patterns):
+    norm = path.lstrip("./")
+    for pat in patterns:
+        if pat.endswith("/"):
+            if norm.startswith(pat) or f"/{pat}" in f"/{norm}":
+                return True
+        elif _glob_to_regex(pat).match(norm):
+            return True
+        elif "/" not in pat and fnmatch.fnmatch(norm.rsplit("/", 1)[-1], pat):
+            return True
+    return False
+
+
+def load_ciignore_patterns(section="faber-idiom"):
+    r = subprocess.run(["git", "show", "origin/main:.ciignore"], capture_output=True, text=True)
+    return parse_ciignore(r.stdout, section) if r.returncode == 0 else []
+
+
+def is_exempt_fab(path, ciignore_pats):
+    if matches_ciignore(path, ciignore_pats):
+        return True
+    if any(path.startswith(pfx) for pfx in EXEMPT_PREFIXES):
+        return True
+    parts = path.lower().split("/")
+    if any(seg in EXEMPT_SEGMENTS for seg in parts[:-1]):
+        return True
+    name = parts[-1]
+    if any(name.endswith(sfx) for sfx in ("-hand.fab", "-lane.fab", "_hand.fab", "_lane.fab")):
+        return True
+    return False
+
+
+def is_synthetic_merge():
+    audit_ref = os.environ.get("AUDIT_REF", "")
+    if audit_ref:
+        return audit_ref.endswith("/merge")
+    return subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD^2"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+def ensure_merge_base():
+    if not is_synthetic_merge():
+        return False
+    # Ensure HEAD^1 and HEAD^2 are present on GitHub's synthetic refs/pull/N/merge commit.
+    if subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD^1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+        head = run(["git", "rev-parse", "HEAD"]).strip()
+        run(["git", "fetch", "-q", "--depth", "2", "origin", head], check=True)
+        run(["git", "rev-parse", "-q", "--verify", "HEAD^1"], check=True)
+    run(["git", "rev-parse", "-q", "--verify", "HEAD^2"], check=True)
+    # Require merge-base(HEAD^1, HEAD^2) so we never silently include main-branch deletions/relocations.
+    if subprocess.run(["git", "merge-base", "HEAD^1", "HEAD^2"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+        git_dir = run(["git", "rev-parse", "--git-dir"]).strip()
+        if Path(git_dir, "shallow").exists():
+            run(["git", "fetch", "-q", "--unshallow", "origin"], check=True)
+        run(["git", "merge-base", "HEAD^1", "HEAD^2"], check=True)
+    return True
+
+
+def map_pr_paths_to_merged_head(paths):
+    """Map PR-side paths (from HEAD^1...HEAD^2) to their locations in the merged tree HEAD
+    when main renamed a file that the PR modified."""
+    out = run(["git", "diff", "--find-renames", "--name-status", "-z", "HEAD^2", "HEAD"], check=True)
+    tokens = out.split("\0")
+    renames = {}
+    i = 0
+    while i < len(tokens) and tokens[i]:
+        status = tokens[i]
+        i += 1
+        if status.startswith(("R", "C")) and i + 1 < len(tokens):
+            old_p, new_p = tokens[i], tokens[i + 1]
+            renames[old_p] = new_p
+            i += 2
+        elif i < len(tokens):
+            i += 1
+    mapped = []
+    for p in paths:
+        target = renames.get(p, p)
+        if target.endswith(".fab") and Path(target).is_file() and target not in mapped:
+            mapped.append(target)
+    return mapped
+
+
+def changed_fab_files():
+    has_merge = ensure_merge_base()
+    if has_merge:
+        out = run(["git", "diff", "--name-only", "-z", "--diff-filter=AMR", "HEAD^1...HEAD^2", "--", "*.fab"], check=True)
+        raw_fab = [p for p in out.split("\0") if p.endswith(".fab")]
+        all_fab = map_pr_paths_to_merged_head(raw_fab)
+        diff_range = ["HEAD^1", "HEAD"]
+    else:
+        # Fallback when checked out at refs/pull/N/head (e.g. conflicting PR): diff PR vs origin/main.
+        if subprocess.run(["git", "merge-base", "origin/main", "HEAD"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            git_dir = run(["git", "rev-parse", "--git-dir"]).strip()
+            if Path(git_dir, "shallow").exists():
+                run(["git", "fetch", "-q", "--unshallow", "origin"], check=True)
+            run(["git", "merge-base", "origin/main", "HEAD"], check=True)
+        out = run(["git", "diff", "--name-only", "-z", "--diff-filter=AMR", "origin/main...HEAD", "--", "*.fab"], check=True)
+        all_fab = [p for p in out.split("\0") if p.endswith(".fab") and Path(p).is_file()]
+        diff_range = ["origin/main...HEAD"]
+    ciignore_pats = load_ciignore_patterns("faber-idiom")
+    kept = [p for p in all_fab if not is_exempt_fab(p, ciignore_pats)]
+    skipped = len(all_fab) - len(kept)
+    if skipped:
+        print(f"faber-idiom-review: skipped {skipped} exempt .fab file(s) via .ciignore / fixture rules")
+    return kept, diff_range
+
+
+def read_doc(relpath, cap=40000):
+    # Always read reference docs from trusted origin/main (or bundled faber-skills in ORG_TOOLS).
+    r = subprocess.run(["git", "show", f"origin/main:{relpath}"], capture_output=True, text=True)
+    if r.returncode == 0:
+        return r.stdout[:cap]
+    bundled = REVIEW_TOOLS / "faber-skills" / relpath
+    if bundled.is_file():
+        return bundled.read_text(encoding="utf-8", errors="replace")[:cap]
+    return f"(missing on origin/main and {bundled}: {relpath})"
+
+
+def main():
+    fab_files, diff_range = changed_fab_files()
+    if not fab_files:
+        print("faber-idiom-review: no added/modified non-exempt .fab files — skipping cleanly.")
+        return 0
+
+    print(f"faber-idiom-review: auditing {len(fab_files)} added/modified .fab file(s): {', '.join(fab_files[:10])}")
+    out_dir = RUNNER_TEMP / f"faber-idiom-{PR}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    diff_path = out_dir / "faber.diff"
+
+    try:
+        fab_diff = run(["git", "diff", "--diff-filter=AMR", *diff_range, "--", *fab_files])
+        diff_path.write_text(fab_diff)
+        diff_inline = fab_diff[:INLINE_DIFF_CAP]
+        trunc = f"\n[TRUNCATED at 50 KB of {len(fab_diff)} bytes — read the rest in {diff_path}]" if len(fab_diff) > INLINE_DIFF_CAP else ""
+
+        pr_meta = json.loads(run(["gh", "pr", "view", PR, "-R", REPO, "--json", "title,body,headRefOid"]))
+        title = pr_meta.get("title") or ""
+        body = (pr_meta.get("body") or "")[:3000]
+
+        canonical_skill = read_doc("skills/faber/canonical-faber/SKILL.md", 40000)
+        perf_ref = read_doc("skills/faber/references/performance.md", 35000)
+
+        prompt = f"""You are the **Faber Idiom & Performance PR Auditor** for `{REPO}`.
+You have read-only tools (`read`, `grep`, `find`, `ls`) at the PR's merged state; you cannot run commands or edit files.
+
+# Your narrow, strict mandate
+Audit ONLY the added/modified `.fab` code in PR #{PR} against the **Canonical Faber** and **Faber Performance** guidelines embedded below (you may also grep `skills/faber/SKILL.md` or `skills/faber/references/idioms.md` when a specific construct is ambiguous).
+
+**Block (`severity: "blocking"`) whenever the `.fab` code has more than a formatting issue:**
+1. **Hand-rolled math, tensor, or inference/training operations where a tuned built-in glyph or method exists:** explicitly hunt for manual loops or nested loops implementing matmul / GEMM / GEMV, dot products, element-wise tensor arithmetic, broadcasts, reductions (`sum`/`max`/`min`/`all`/`any`), softmax, RMSNorm/LayerNorm, attention, transpose, or activations when Faber provides an optimized built-in glyph or method (`·`, `⇇ ·`, `⊙`, `.softmax()`, `reduce`, Norma intrinsics, etc.). LLMs trained on Python/Rust routinely write these by hand — block every instance and provide the exact single-glyph / built-in Faber replacement.
+2. **Python/Rust-isms or deliberately slow Faber patterns** (unnecessary intermediate copies/allocations, fighting tensor/value semantics, manual indexing loops when a whole-tensor/vectorized form is available in the compiler/Norma today).
+3. **Locale mixing or broken canonical idioms** (e.g., mixing `en`/`la` surfaces or using deprecated/awkward patterns when canonical Faber has a direct form).
+
+**Do NOT block on (exemptions — critical):**
+- **Pre-existing code during mechanical / glyph / syntax / rename migrations:** When a diff hunk only renames a glyph, operator, keyword, identifier, or import/path on an existing line (e.g., `<=` → `≼`, `·` → `⋅`, surface-token migrations), do **NOT** block on pre-existing loop, math, or algorithm structure in that file (such as rewriting a `while` loop to `for` or a split reduction to `.softmax()`). Only block on anti-patterns **newly introduced** by new/rewritten logic, or if the migration itself used the wrong target glyph/syntax.
+- Pure formatting, whitespace, or cosmetic naming preferences (`fmt` handles formatting).
+- **Negative / diagnostic test fixtures** (`.fab` files with `diagnostics` / error expectations intentionally testing parser, semantic, or refusal diagnostics).
+- **Intentional comparison baselines:** explicit `-hand` or `-lane` twin files in `corpus/inference/` or `corpus/training/` whose stated purpose is a hand-written lane baseline for benchmarking against `-expr`/`-ad` twins.
+- Minimal compiler unit/behavior test fixtures (`corpus/behavior/`, `corpus/reference/`) that are specifically isolating a single low-level construct (e.g., testing a `for` loop or scalar op itself). Only block corpus tests when they are writing a multi-step workload or example in an unidiomatic/slow way unrelated to the construct under test.
+- Anything outside `.fab` files (do NOT review Rust/Python/YAML code).
+
+For every blocking finding, name the exact file, line, why it is slow/non-idiomatic, and the **exact idiomatic Faber replacement** from the guidelines.
+
+---
+
+# Core Reference 1: `skills/faber/canonical-faber/SKILL.md`
+{canonical_skill}
+
+---
+
+# Core Reference 2: `skills/faber/references/performance.md`
+{perf_ref}
+
+---
+
+# PR #{PR}: {title}
+{body}
+
+# Added/Modified `.fab` Files ({len(fab_files)})
+{chr(10).join('- ' + f for f in fab_files)}
+
+# `.fab` Diff
+```diff
+{diff_inline}
+```{trunc}
+"""
+        prompt_path = out_dir / "prompt.md"
+        prompt_path.write_text(prompt)
+        out_json = out_dir / "result.json"
+
+        pi_json = Path(os.environ["ORG_TOOLS"]) / "agent/pi-json" if os.environ.get("ORG_TOOLS") else (REVIEW_TOOLS / "pi-json")
+        cmd = [
+            "python3", str(pi_json),
+            "--role", "faber-idiom-review",
+            str(prompt_path),
+            str(REVIEW_TOOLS / "schema.json"),
+            str(out_json),
+        ]
+        res = subprocess.run(cmd)
+        if res.returncode != 0 or not out_json.is_file():
+            print("::error::faber-idiom-review failed to produce a verdict (infrastructure, not a finding)")
+            return 2
+
+        try:
+            payload = json.loads(out_json.read_text())
+        except ValueError as e:
+            print(f"::error::faber-idiom-review returned invalid JSON: {e}")
+            return 2
+        so = payload.get("structured_output") if isinstance(payload, dict) else None
+        if not isinstance(so, dict) or not isinstance(so.get("summary"), str) or not isinstance(so.get("findings"), list):
+            print("::error::faber-idiom-review verdict malformed (expected {summary: str, findings: list})")
+            return 2
+        findings = so["findings"]
+        for idx, f in enumerate(findings):
+            if (
+                not isinstance(f, dict)
+                or f.get("severity") not in ("blocking", "non-blocking")
+                or not isinstance(f.get("path"), str)
+                or not isinstance(f.get("title"), str)
+                or not isinstance(f.get("detail"), str)
+                or ("line" in f and f["line"] is not None and (isinstance(f["line"], bool) or not isinstance(f["line"], int)))
+            ):
+                print(f"::error::faber-idiom-review finding[{idx}] violates verdict schema")
+                return 2
+        model = payload.get("model") or "unknown"
+        thinking = payload.get("thinking") or "default"
+        summary = so["summary"].strip()
+        blocking = [f for f in findings if f["severity"] == "blocking"]
+        non_blocking = [f for f in findings if f["severity"] != "blocking"]
+
+        header = f"_Faber Idiom Reviewer: `{model}` (`{thinking}`)_\n\n"
+        if blocking:
+            body_lines = [
+                f"{header}**Faber idiom review: {len(blocking)} blocking** — please rewrite the `.fab` code below using canonical/idiomatic Faber.",
+                "",
+                summary,
+                "",
+            ]
+            for f in blocking:
+                fpath = f.get("path") or f.get("file") or "?"
+                detail = (f.get("detail") or f.get("body") or "").strip()
+                loc = f"`{fpath}:{f.get('line', '')}`"
+                body_lines.append(f"- **Blocking**: **{f.get('title', 'Non-idiomatic Faber')}** — {detail} ({loc})")
+                # Print FAIL line so reconciler's failure_excerpt captures every blocker cleanly for fix rounds.
+                print(f"FAIL: {fpath}:{f.get('line', '')} {f.get('title', '')} — {detail}")
+            if non_blocking:
+                body_lines.append("")
+                for f in non_blocking[:5]:
+                    fpath = f.get("path") or f.get("file") or "?"
+                    detail = (f.get("detail") or f.get("body") or "").strip()
+                    loc = f"`{fpath}:{f.get('line', '')}`"
+                    body_lines.append(f"- Non-blocking: **{f.get('title', '')}** — {detail} ({loc})")
+            body_lines.append(f"\n<sub>Faber idiom review (read-only) · [run]({RUN_URL})</sub>")
+            review_body = "\n".join(body_lines)
+            post = subprocess.run(
+                ["gh", "api", f"repos/{REPO}/pulls/{PR}/reviews",
+                 "-f", "event=COMMENT", "-f", f"body={review_body}"],
+                capture_output=True, text=True,
+            )
+            if post.returncode != 0:
+                print(f"::warning::could not post PR review comment (e.g. read-only fork token); blocking via FAIL output: {(post.stderr or post.stdout).strip()[:300]}")
+            return 1
+
+        # Clean pass: post concise confirmation only if non-blocking notes exist, otherwise keep PR thread quiet.
+        print(f"faber-idiom-review: clean ({len(fab_files)} .fab file(s), {len(non_blocking)} non-blocking) [{model} ({thinking})]")
+        if non_blocking:
+            body_lines = [
+                f"{header}**Faber idiom review: clean** ({len(non_blocking)} non-blocking suggestion(s)).",
+                "",
+                summary,
+                "",
+            ]
+            for f in non_blocking[:5]:
+                fpath = f.get("path") or f.get("file") or "?"
+                detail = (f.get("detail") or f.get("body") or "").strip()
+                loc = f"`{fpath}:{f.get('line', '')}`"
+                body_lines.append(f"- Non-blocking: **{f.get('title', '')}** — {detail} ({loc})")
+            body_lines.append(f"\n<sub>Faber idiom review (read-only) · [run]({RUN_URL})</sub>")
+            subprocess.run(
+                ["gh", "api", f"repos/{REPO}/pulls/{PR}/reviews",
+                 "-f", "event=COMMENT", "-f", f"body={chr(10).join(body_lines)}"],
+                check=False,
+            )
+        return 0
+    finally:
+        try:
+            diff_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())
