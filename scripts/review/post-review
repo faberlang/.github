@@ -56,53 +56,51 @@ def main():
         print("Claude's answer is not a valid review:")
         print(json.dumps(raw)[:2000])
         return 2
-    findings = data["findings"]
-    blocking = [f for f in findings if f["severity"] == "blocking"]
-    residual = [f for f in findings if f["severity"] == "non-blocking"]
-
-    def text(f):
-        tag = "**Blocking**" if f["severity"] == "blocking" else "Non-blocking (residual)"
-        return f"{tag}: **{f['title']}**\n\n{f.get('detail', '')}"
-
-    inline = [f for f in findings if f.get("path") and isinstance(f.get("line"), int) and f["line"] > 0]
-    comments = [{"path": f["path"], "line": f["line"], "side": "RIGHT", "body": text(f)} for f in inline]
+    findings = [f for f in data["findings"] if f["severity"] == "blocking"]
+    blocking = findings
     verdict = (f"**PR review: {len(blocking)} blocking** — this holds the merge."
                if blocking else "**PR review: no blocking findings.**")
-    cost = raw.get("total_cost_usd")
-    model = raw.get("model")
-    thinking = raw.get("thinking") or "default"
-    lines = []
-    if model:
-        lines.extend([f"_Reviewer: `{model}` (`{thinking}`)_", ""])
-    lines.extend([verdict, "", data["summary"].strip(), ""])
-    if residual:
-        lines.append(f"{len(residual)} residual item(s) (non-blocking) below; they do not hold the merge.")
-    footer = (f"\n<sub>PR review (read-only) · [run]({run_url})"
-              + (f" · ${cost:.2f}" if isinstance(cost, (int, float)) else "") + "</sub>")
+    if not blocking:
+        print(verdict)
+        print(data["summary"].strip())
+    else:
+        def text(f):
+            return f"**Blocking**: **{f['title']}**\n\n{f.get('detail', '')}"
 
-    def fmt_finding(f):
-        loc = f"`{f['path']}:{f['line']}`" if f.get("path") and f.get("line") else (f"`{f['path']}`" if f.get("path") else "")
-        item = text(f).replace("\n\n", " — ")
-        return f"- {item}" + (f" ({loc})" if loc else "")
+        inline = [f for f in findings if f.get("path") and isinstance(f.get("line"), int) and f["line"] > 0]
+        comments = [{"path": f["path"], "line": f["line"], "side": "RIGHT", "body": text(f)} for f in inline]
+        cost = raw.get("total_cost_usd")
+        model = raw.get("model")
+        thinking = raw.get("thinking") or "default"
+        lines = []
+        if model:
+            lines.extend([f"_Reviewer: `{model}` (`{thinking}`)_", ""])
+        lines.extend([verdict, "", data["summary"].strip(), ""])
+        footer = (f"\n<sub>PR review (read-only) · [run]({run_url})"
+                  + (f" · ${cost:.2f}" if isinstance(cost, (int, float)) else "") + "</sub>")
 
-    def body(extra):
-        listed = "\n".join(fmt_finding(f) for f in extra)
-        return "\n".join(lines) + ("\n\n" + listed if listed else "") + "\n" + footer
+        def fmt_finding(f):
+            loc = f"`{f['path']}:{f['line']}`" if f.get("path") and f.get("line") else (f"`{f['path']}`" if f.get("path") else "")
+            item = text(f).replace("\n\n", " — ")
+            return f"- {item}" + (f" ({loc})" if loc else "")
 
-    # Always include all blocking findings in the top-level review body (in addition to inline
-    # comments) so readers see every blocker without hunting through Files Changed.
-    outside = [f for f in findings if f in blocking or f not in inline]
-    review = {"event": "COMMENT", "body": body(outside), "comments": comments}
-    r = gh_api(f"repos/{repo}/pulls/{pr}/reviews", review)
-    if r.returncode != 0:
-        # A line outside the pull request's diff is refused; post everything in the body instead.
-        r = gh_api(f"repos/{repo}/pulls/{pr}/reviews", {"event": "COMMENT", "body": body(findings)})
-    if r.returncode != 0:
-        print("could not post the review:", r.stderr[-800:])
-        return 1
-    print(verdict)
-    for f in findings:
-        print(f"- [{f['severity']}] {f['title']} ({f.get('path', '')}:{f.get('line', '')})")
+        def body(extra):
+            listed = "\n".join(fmt_finding(f) for f in extra)
+            return "\n".join(lines) + ("\n\n" + listed if listed else "") + "\n" + footer
+
+        # Always include all blocking findings in the top-level review body (in addition to inline
+        # comments) so readers see every blocker without hunting through Files Changed.
+        review = {"event": "COMMENT", "body": body(findings), "comments": comments}
+        r = gh_api(f"repos/{repo}/pulls/{pr}/reviews", review)
+        if r.returncode != 0:
+            # A line outside the pull request's diff is refused; post everything in the body instead.
+            r = gh_api(f"repos/{repo}/pulls/{pr}/reviews", {"event": "COMMENT", "body": body(findings)})
+        if r.returncode != 0:
+            print("could not post the review:", r.stderr[-800:])
+            return 1
+        print(verdict)
+        for f in findings:
+            print(f"- [{f['severity']}] {f['title']} ({f.get('path', '')}:{f.get('line', '')})")
     if blocking:
         # Auto-escalate to T0 judge once a PR hits >= 3 blocking pr-review rounds without a verdict,
         # preventing multi-round nitpick loops on both peer/* and agent/* PRs.
