@@ -7,7 +7,7 @@ gathers each issue's full thread + linked PR reviews, runs read-only `pi-json --
 the structured decision, applies the GitHub routing action, and writes a summary table.
 """
 import json, os, re, subprocess, sys, tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 
 REPO = os.environ["REPO"]
 ASSIGNEE = os.environ.get("ASSIGNEE") or "ianzepp"
@@ -104,12 +104,13 @@ def select_eligible(open_prs):
         comments = full.get("comments") or []
         blocker_just_closed = False
 
-        # Anti-thrash: check the latest parked-resolver marker comment (if any).
+        # Anti-thrash: check resolver marker history since the last human reply.
         last_res_idx = None
         for idx, c in enumerate(comments):
             if is_resolver_comment(c):
                 last_res_idx = idx
 
+        handoffs = 0
         if last_res_idx is not None:
             marker_body = comments[last_res_idx].get("body") or ""
             human_replied = any(
@@ -131,20 +132,46 @@ def select_eligible(open_prs):
                     if not any_open:
                         blocker_just_closed = True
 
-        # Prioritize remediate:p0 > remediate:p1 > unblocked > rest (newest updated first).
-        prio = 3
+            # Count hand_to_hub attempts since the last human comment (including legacy handoffs
+            # before the hand-to-hub marker existed) and enforce a 24h cooldown + 2-attempt cap.
+            last_human_idx = -1
+            for idx, c in enumerate(comments):
+                if (c.get("author") or {}).get("login") == ASSIGNEE and not is_resolver_comment(c):
+                    last_human_idx = idx
+            last_handoff_ts = 0.0
+            for c in comments[last_human_idx + 1:]:
+                if not is_resolver_comment(c):
+                    continue
+                cb = c.get("body") or ""
+                if "<!-- parked-resolver: needs-human" in cb or "<!-- parked-resolver: blocked-on:#" in cb:
+                    continue
+                handoffs += 1
+                ca = c.get("createdAt") or ""
+                if ca:
+                    last_handoff_ts = max(last_handoff_ts, datetime.fromisoformat(ca.replace("Z", "+00:00")).timestamp())
+            if not human_replied:
+                if handoffs >= 2:
+                    continue
+                if last_handoff_ts and (datetime.now(timezone.utc).timestamp() - last_handoff_ts) < 86400:
+                    continue
+
+        # Prioritize remediate:p0 > special > remediate:p1 > unblocked > rest,
+        # then fewest prior handoffs, then oldest updatedAt first (FIFO; avoids thrash starvation).
+        prio = 4
         if "remediate:p0" in lbls:
             prio = 0
-        elif "remediate:p1" in lbls:
+        elif "special" in lbls:
             prio = 1
-        elif blocker_just_closed:
+        elif "remediate:p1" in lbls:
             prio = 2
+        elif blocker_just_closed:
+            prio = 3
         upd = full.get("updatedAt") or ""
         upd_ts = datetime.fromisoformat(upd.replace("Z", "+00:00")).timestamp() if upd else 0.0
-        eligible.append((prio, -upd_ts, full))
+        eligible.append((prio, handoffs, upd_ts, full))
 
-    eligible.sort(key=lambda t: (t[0], t[1]))
-    return [t[2] for t in eligible]
+    eligible.sort(key=lambda t: (t[0], t[1], t[2]))
+    return [t[3] for t in eligible]
 
 
 def gather_issue_context(issue, open_prs):
@@ -285,7 +312,8 @@ def apply_decision(num, outcome, comment, extra, issue_labels=()):
         ts = extra["target_status"]
         if has_needs_human:
             gh("issue", "edit", str(num), "-R", REPO, "--remove-label", "needs:human")
-        gh("issue", "comment", str(num), "-R", REPO, "--body", comment + footer)
+        marker = f"\n\n<!-- parked-resolver: hand-to-hub:{ts} -->"
+        gh("issue", "comment", str(num), "-R", REPO, "--body", comment + marker + footer)
         gh("issue", "edit", str(num), "-R", REPO,
            "--remove-label", "status:parked", "--add-label", ts, "--remove-assignee", ASSIGNEE)
         return f"handed to hub ({ts})"
