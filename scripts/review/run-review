@@ -286,10 +286,14 @@ rather than micromanaging verbatim checklist wording:
 - **Do NOT block on fork-PR self-hosted runner guards:** Public repos must gate self-hosted runner jobs with \`github.event.pull_request.head.repo.full_name == github.repository\` so external fork PRs never execute on self-hosted lanes.
 - **Do NOT block on over-specified, lane-prohibited, or \`#[ignore]\` verification commands:** Never block on legacy or overly prescriptive "done when" items asking for workspace-wide test suites, full-crate builds/tests, test-ladder stages, full-targets corpus sweeps, ignored benchmarks, or **running \`#[ignore]\` external-toolchain tests** (e.g. generated Python/Go/TypeScript/Swift/C runtime tests marked \`#[ignore]\` because target toolchains are not run in Studio CI), or timing receipts, paired base-vs-branch timing runs, power-state/quiet-period measurements, or speedup percentage gates (\`faber perf --compare\`, \`% speedup\` targets — those belong in automated post-merge benchmarks, not per-issue gates) (e.g. \`./scripta/test --stage 1-4\`, \`./scripta/test --full\`, full \`cargo test -p faber\`, \`cargo build -p faber\`, full workspace \`cargo test\`, \`faber corpus --target ...\`, \`--ignored\`), or on pre-existing unrelated failures on \`main\`. Targeted crate tests for the touched crates, added corpus cases, Metal/CUDA correctness tests, and green Studio CI satisfy those verification expectations.
 
-Each finding must be **blocking** — a real, concrete defect introduced by this change (actual bug that fails in normal
-usage or corrupts state, unsupported claim, broken behavior, half-built reachable path, test
-removed/weakened without justification, broken rule below).
-Do **not** report minor nits, style opinions, or non-blocking cleanup suggestions: either a finding is blocking, or return \`findings: []\`.
+Classify findings strictly into two severities (omit minor nits, style opinions, or formatting — return \`findings: []\` on clean PRs):
+- **\`blocking\`** (holds the merge — reserve strictly for critical showstoppers that **must not** land on \`main\`):
+  - breaks compilation, CI, or an existing test;
+  - corrupts data/memory or leaves a reachable path panicking/broken in normal usage;
+  - misses or violates an explicit requirement or \`Ruling\` of the issue;
+  - deletes, skips, or weakens a test without justification.
+- **\`follow-up\`** (does **not** hold the merge — automatically filed as a new \`status:triage\` issue referencing this PR):
+  - real bugs, edge cases, missing secondary target parity/tests, or residual technical debt that should be tracked and fixed later, but are **not** critical enough to block landing this PR.
 Report only what you verified. Do not report formatting. Empty findings is expected for clean PRs. Never block on code you did not read.
 
 **Stop multi-round nitpicking & goalpost-moving:**

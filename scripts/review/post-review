@@ -12,12 +12,13 @@ last step; run-review decides from that file alone. No file means the review did
 (a crash, an invalid answer), which must never read as blocking findings, so exit codes carry
 no verdict.
 """
+import hashlib
 import json
 import os
 import subprocess
 import sys
 
-SEVERITIES = ("blocking", "non-blocking")
+SEVERITIES = ("blocking", "follow-up")
 
 
 def answer(path):
@@ -57,9 +58,49 @@ def main():
         print(json.dumps(raw)[:2000])
         return 2
     findings = [f for f in data["findings"] if f["severity"] == "blocking"]
+    follow_ups = [f for f in data["findings"] if f["severity"] == "follow-up"]
     blocking = findings
     verdict = (f"**PR review: {len(blocking)} blocking** — this holds the merge."
                if blocking else "**PR review: no blocking findings.**")
+    if follow_ups:
+        existing_keys = set()
+        q = f'repo:{repo} is:issue "pr-followup pr:{pr}"'
+        sr = subprocess.run(
+            ["gh", "api", "search/issues", "-X", "GET", "-f", f"q={q}", "-q", ".items[].body // \"\""],
+            capture_output=True, text=True,
+        )
+        if sr.returncode == 0:
+            for line in sr.stdout.splitlines():
+                if "<!-- pr-followup " in line:
+                    for tok in line.split():
+                        if tok.startswith("key:"):
+                            existing_keys.add(tok.split(":", 1)[1])
+        for f in follow_ups[:5]:
+            key = hashlib.sha1(f["title"].strip().lower().encode()).hexdigest()[:10]
+            if key in existing_keys:
+                continue
+            loc = f"`{f['path']}:{f['line']}`" if f.get("path") and f.get("line") else (f"`{f['path']}`" if f.get("path") else "")
+            loc_line = f"\n- **Location:** {loc}" if loc else ""
+            issue_body = (
+                f"Follow-up surfaced by `pr-review` on #{pr} (non-blocking for #{pr}).{loc_line}\n\n"
+                f"{f.get('detail', '').strip()}\n\n"
+                f"Refs #{pr}\n"
+                f"<!-- pr-followup pr:{pr} key:{key} -->\n"
+            )
+            cr = gh_api(f"repos/{repo}/issues", {
+                "title": f"follow-up: {f['title'].strip()}"[:120],
+                "body": issue_body,
+                "labels": ["status:triage"],
+            })
+            if cr.returncode == 0:
+                existing_keys.add(key)
+                try:
+                    num = json.loads(cr.stdout).get("number")
+                    print(f"filed follow-up issue #{num}: {f['title']}")
+                except Exception:
+                    print(f"filed follow-up issue: {f['title']}")
+            else:
+                print(f"::warning::could not file follow-up issue '{f['title']}': {(cr.stderr or cr.stdout).strip()[:200]}")
     if not blocking:
         print(verdict)
         print(data["summary"].strip())
