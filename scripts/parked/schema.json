@@ -9,6 +9,7 @@
         "close_done",
         "hand_to_hub",
         "blocked",
+        "route_judge",
         "split_epic",
         "needs_human_language",
         "needs_human_unclear"
@@ -31,6 +32,10 @@
     "existing_blocker": {
       "type": "integer",
       "description": "Optional when outcome is 'blocked': open issue number that already tracks the blocker."
+    },
+    "pr_number": {
+      "type": "integer",
+      "description": "Required when outcome is 'route_judge': open PR number to label needs:judge for T0 adjudication."
     },
     "new_blocker": {
       "type": "object",

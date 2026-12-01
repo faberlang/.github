@@ -16,11 +16,15 @@ RUN_URL = os.environ.get("RUN_URL", "")
 ROOT = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
 SCHEMA = os.path.join(os.environ.get("ORG_TOOLS", os.path.join(ROOT, ".github")), "parked/schema.json")
 PI_JSON = os.path.join(os.environ.get("ORG_TOOLS", os.path.join(ROOT, ".github")), "agent/pi-json")
-EXCLUDED_LABELS = {"status:ready", "status:plan", "status:running", "status:triage", "epic", "other-repo"}
+EXCLUDED_LABELS = {
+    "status:ready", "status:plan", "status:running", "status:triage",
+    "epic", "other-repo", "needs:human", "needs-human", "needs:judge", "blocked-on",
+}
 VALID_OUTCOMES = {
     "close_done",
     "hand_to_hub",
     "blocked",
+    "route_judge",
     "split_epic",
     "needs_human_language",
     "needs_human_unclear",
@@ -56,7 +60,11 @@ def fetch_open_issues_index(dest):
 
 def is_resolver_comment(comment):
     body = comment.get("body") or ""
-    return "<!-- parked-resolver:" in body
+    return (
+        "<!-- parked-resolver:" in body
+        or "<!-- parked-triage:" in body
+        or "Parked-issue resolver (read-only)" in body
+    )
 
 
 def blocker_still_open(num, cache):
@@ -117,14 +125,24 @@ def select_eligible(open_prs):
                 (c.get("author") or {}).get("login") == ASSIGNEE and not is_resolver_comment(c)
                 for c in comments[last_res_idx + 1:]
             )
-            if "<!-- parked-resolver: needs-human:unclear -->" in marker_body or "<!-- parked-resolver: needs-human:language-ruled -->" in marker_body:
+            if (
+                "<!-- parked-resolver: needs-human:unclear -->" in marker_body
+                or "<!-- parked-resolver: needs-human:language-ruled -->" in marker_body
+                or "<!-- parked-triage: needs-human:unclear -->" in marker_body
+                or "<!-- parked-triage: needs-human:language-ruled -->" in marker_body
+            ):
                 if not human_replied:
                     continue
-            elif "<!-- parked-resolver: needs-human:language -->" in marker_body or "<!-- parked-resolver: needs-human -->" in marker_body:
+            elif (
+                "<!-- parked-resolver: needs-human:language -->" in marker_body
+                or "<!-- parked-resolver: needs-human -->" in marker_body
+                or "<!-- parked-triage: needs-human:language -->" in marker_body
+                or "<!-- parked-triage: needs-human -->" in marker_body
+            ):
                 if not human_replied and "language:ruled" not in lbls:
                     continue
             else:
-                bm = re.findall(r"<!-- parked-resolver: blocked-on:#(\d+) -->", marker_body)
+                bm = re.findall(r"<!-- parked-(?:resolver|triage): blocked-on:#(\d+) -->", marker_body)
                 if bm:
                     any_open = any(blocker_still_open(int(b), blocker_cache) for b in bm)
                     if any_open and not human_replied:
@@ -236,13 +254,17 @@ Your job is triage-first unblocking of parked issue `#{issue['number']}` (assign
 # Instructions
 1. Inspect live `main` (`read`, `grep`, `find`, `ls`) to check whether the work already landed, partially landed, or was invalidated by recent refactors. Do NOT read `skills/faber/SKILL.md` or `skills/faberlang/SKILL.md` in full. You may consult the installed Shipyard skill `goal-check` as an advisory checklist only; this prompt, its JSON schema, and `AGENTS.md` strictly override it (read-only; never run commands or prescribe disallowed `cargo build -p faber` / workspace-wide test runs).
 2. Form an **independent second opinion**: if a prior PR failed because an automated reviewer gave bad, pedantic, or out-of-scope advice, call that out explicitly in your handoff comment so the next agent knows what to ignore.
-3. Choose ONE of the 6 read-only outcomes:
-   - **`close_done`**: Confirmed already landed in live `main` (or parked on a technicality). Cite exact file paths/symbols in `comment`. The runner will remove `status:parked` and close the issue.
-   - **`hand_to_hub`**: Ready for hub implementation (`target_status: "status:ready"`) or architectural planning (`target_status: "status:plan"`). **Even if the fix is minor (1–3 files), you CANNOT submit a PR directly — route it here with `target_status: "status:ready"`, exact `file:line` fix instructions, and the exact verification command so a hub agent lane implements and proves it.** The runner will remove `status:parked`, unassign `{ASSIGNEE}`, and add `target_status`.
-   - **`blocked`**: Blocked on another issue. Grep `{open_issues_path}` first: if an open issue already tracks the blocker, set `existing_blocker` to its number; otherwise provide `new_blocker` (`title`, `body` referencing `Unblocks #{issue['number']}`) to file as unassigned `status:plan`. Issue stays parked & assigned.
+3. Choose ONE of the 7 read-only outcomes:
+   - **`close_done`**: Confirmed already landed in live `main` (or parked on a technicality). Also choose `close_done` if:
+     - **Downstream-repo rule:** all Radix compiler work is already merged and only downstream `gradus/` or `proof/` work remains (tracked in those repos); OR
+     - **Clean Break rule:** the issue is a redundant legacy-oracle, deprecated-compatibility, or temporary-flag prep ticket superseded by Faber's Clean Break policy.
+     Cite exact file paths/symbols in `comment`. The runner will remove `status:parked` and close the issue.
+   - **`hand_to_hub`**: Ready for hub implementation (`target_status: "status:ready"`) or architectural planning (`target_status: "status:plan"`). **Even if the fix is minor (1–3 files), you CANNOT submit a PR directly — route it here with `target_status: "status:ready"`, exact `file:line` fix instructions, and the exact verification command so a hub agent lane implements and proves it.** **Do NOT choose `hand_to_hub` if the issue is parked solely because agent lanes prohibit `cargo build -p faber`, `faber corpus`, or physical Metal/CUDA hardware execution** (use `needs_human_unclear` instead so local Mac/CUDA automation can run the verification and close it). The runner will remove `status:parked`, unassign `{ASSIGNEE}`, and add `target_status`.
+   - **`blocked`**: Blocked on another issue. Grep `{open_issues_path}` first: if an open issue already tracks the blocker, set `existing_blocker` to its number; otherwise provide `new_blocker` (`title`, `body` referencing `Unblocks #{issue['number']}`) to file as unassigned `status:plan`. Issue stays parked & assigned with `blocked-on`.
+   - **`route_judge`**: An open PR linked to this issue is deadlocked on a `pr-review` / policy disagreement that needs `T0` Judge adjudication (`hub-judge.timer`). Set `pr_number` to that open PR's number; the runner will label the PR `needs:judge`.
    - **`split_epic`**: Too large for one issue. Provide 2–5 brief, scoped `children` (`title`, `body` referencing `Part of #{issue['number']}`) to file as unassigned `status:plan`. The runner converts `#{issue['number']}` to `epic` and removes `status:parked`.
    - **`needs_human_language`**: Genuine Faber language gap needing a `**Ruling:**`. State the exact ambiguity, 2–3 concrete options, and your recommendation. Issue stays parked & assigned with `language` label. **Important:** if this issue already carries `language` without `language:ruled`, you MUST NOT choose `hand_to_hub` or `split_epic` — choose `needs_human_language` (or `close_done` if already landed).
-   - **`needs_human_unclear`**: Under-specified or ambiguous requirements. State the exact 1–3 missing decisions needed. Issue stays parked & assigned.
+   - **`needs_human_unclear`**: Under-specified/ambiguous requirements, OR implementation is complete and only prohibited local/Metal/CUDA/`faber` hardware verification remains for local automation. State the exact missing decisions or required local verification. Issue stays parked & assigned.
 4. Keep `comment` concise, concrete, and actionable (no HTML comments — the runner appends its own anti-thrash markers).
 """
 
@@ -267,6 +289,11 @@ def validate_decision(data, issue_num, issue_labels=()):
         if ts not in ("status:ready", "status:plan"):
             return None, f"hand_to_hub requires target_status in (status:ready, status:plan), got {ts!r}"
         extra["target_status"] = ts
+    elif outcome == "route_judge":
+        pr_num = data.get("pr_number")
+        if not isinstance(pr_num, int) or pr_num <= 0:
+            return None, f"route_judge requires positive integer pr_number, got {pr_num!r}"
+        extra["pr_number"] = pr_num
     elif outcome == "blocked":
         eb = data.get("existing_blocker")
         nb = data.get("new_blocker")
@@ -334,7 +361,15 @@ def apply_decision(num, outcome, comment, extra, issue_labels=()):
             bnum = int(m.group(1))
         marker = f"\n\n<!-- parked-resolver: blocked-on:#{bnum} -->"
         gh("issue", "comment", str(num), "-R", REPO, "--body", comment + marker + footer)
+        gh("issue", "edit", str(num), "-R", REPO, "--add-label", "blocked-on", check=False)
         return f"blocked on #{bnum}"
+
+    if outcome == "route_judge":
+        pr_num = extra["pr_number"]
+        gh("pr", "edit", str(pr_num), "-R", REPO, "--add-label", "needs:judge")
+        marker = f"\n\n<!-- parked-resolver: route-judge:#{pr_num} -->"
+        gh("issue", "comment", str(num), "-R", REPO, "--body", comment + marker + footer)
+        return f"routed PR #{pr_num} to needs:judge"
 
     if outcome == "split_epic":
         # Convert parent to epic first so a mid-loop failure cannot duplicate-file children on retry.
