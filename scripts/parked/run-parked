@@ -58,6 +58,10 @@ def fetch_open_issues_index(dest):
         f.write("\n".join(lines) + "\n")
 
 
+def has_excluded_label(lbls):
+    return bool(lbls & EXCLUDED_LABELS) or any(l == "peer" or l.startswith("peer:") for l in lbls)
+
+
 def is_resolver_comment(comment):
     body = comment.get("body") or ""
     return (
@@ -65,6 +69,35 @@ def is_resolver_comment(comment):
         or "<!-- parked-triage:" in body
         or "Parked-issue resolver (read-only)" in body
     )
+
+
+AUTOMATED_PREFIXES = (
+    "**Parked:**",
+    "**Agent:",
+    "**Triage:",
+    "**Plan:",
+    "**Replan:",
+    "**Judge:",
+    "<!-- agent-outcome:",
+    "<!-- reconciler",
+    "<!-- triage-",
+    "<!-- plan-",
+    "<!-- judge-",
+    "<!-- parked-",
+)
+
+
+def is_human_comment(comment):
+    if (comment.get("author") or {}).get("login") != ASSIGNEE:
+        return False
+    if is_resolver_comment(comment):
+        return False
+    body = (comment.get("body") or "").lstrip()
+    if body.startswith(AUTOMATED_PREFIXES):
+        return False
+    if "<!-- agent-outcome:" in body or "<!-- reconciler " in body:
+        return False
+    return True
 
 
 def blocker_still_open(num, cache):
@@ -80,7 +113,7 @@ def blocker_still_open(num, cache):
 def select_eligible(open_prs):
     issues = json.loads(gh(
         "issue", "list", "-R", REPO, "--state", "open",
-        "--label", "status:parked", "--assignee", ASSIGNEE, "--limit", "100",
+        "--label", "status:parked", "--assignee", ASSIGNEE, "--limit", "500",
         "--json", "number,title,labels,updatedAt",
     ) or "[]")
 
@@ -96,7 +129,7 @@ def select_eligible(open_prs):
     for item in issues:
         num = item["number"]
         lbls = {l["name"] for l in (item.get("labels") or [])}
-        if lbls & EXCLUDED_LABELS:
+        if has_excluded_label(lbls):
             continue
         if num in peer_pr_issues:
             continue
@@ -109,6 +142,10 @@ def select_eligible(open_prs):
         except Exception as exc:
             print(f"select_eligible: skipping #{num} (gh issue view failed): {exc}", file=sys.stderr)
             continue
+        full_lbls = {l["name"] for l in (full.get("labels") or [])}
+        if has_excluded_label(full_lbls):
+            continue
+        lbls = full_lbls
         comments = full.get("comments") or []
         blocker_just_closed = False
 
@@ -121,10 +158,7 @@ def select_eligible(open_prs):
         handoffs = 0
         if last_res_idx is not None:
             marker_body = comments[last_res_idx].get("body") or ""
-            human_replied = any(
-                (c.get("author") or {}).get("login") == ASSIGNEE and not is_resolver_comment(c)
-                for c in comments[last_res_idx + 1:]
-            )
+            human_replied = any(is_human_comment(c) for c in comments[last_res_idx + 1:])
             if (
                 "<!-- parked-resolver: needs-human:unclear -->" in marker_body
                 or "<!-- parked-resolver: needs-human:language-ruled -->" in marker_body
@@ -154,14 +188,19 @@ def select_eligible(open_prs):
             # before the hand-to-hub marker existed) and enforce a 24h cooldown + 2-attempt cap.
             last_human_idx = -1
             for idx, c in enumerate(comments):
-                if (c.get("author") or {}).get("login") == ASSIGNEE and not is_resolver_comment(c):
+                if is_human_comment(c):
                     last_human_idx = idx
             last_handoff_ts = 0.0
             for c in comments[last_human_idx + 1:]:
                 if not is_resolver_comment(c):
                     continue
                 cb = c.get("body") or ""
-                if "<!-- parked-resolver: needs-human" in cb or "<!-- parked-resolver: blocked-on:#" in cb:
+                if (
+                    "<!-- parked-resolver: needs-human" in cb
+                    or "<!-- parked-resolver: blocked-on:#" in cb
+                    or "<!-- parked-triage: needs-human" in cb
+                    or "<!-- parked-triage: blocked-on:#" in cb
+                ):
                     continue
                 handoffs += 1
                 ca = c.get("createdAt") or ""
@@ -452,8 +491,16 @@ def main():
                 remaining += 1
                 continue
 
+            # Re-verify issue state/labels before mutating in case a peer or human claimed it mid-run.
+            live = json.loads(gh("issue", "view", str(num), "-R", REPO, "--json", "state,labels"))
+            live_lbls = {l["name"] for l in (live.get("labels") or [])}
+            if live.get("state") != "OPEN" or "status:parked" not in live_lbls or has_excluded_label(live_lbls):
+                print(f"Issue #{num}: skipped before apply (claimed or state changed during run)", flush=True)
+                rows.append((num, "skipped (claimed/changed)", "issue state or peer:* label changed during run"))
+                continue
+
             outcome, summary, comment, extra = parsed
-            label = apply_decision(num, outcome, comment, extra, issue_lbls)
+            label = apply_decision(num, outcome, comment, extra, live_lbls)
             rows.append((num, label, summary))
         except Exception as exc:
             print(f"Issue #{num}: unexpected error: {exc}", file=sys.stderr)
