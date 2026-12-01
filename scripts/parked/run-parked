@@ -198,8 +198,7 @@ def select_eligible(open_prs):
                 if (
                     "<!-- parked-resolver: needs-human" in cb
                     or "<!-- parked-resolver: blocked-on:#" in cb
-                    or "<!-- parked-triage: needs-human" in cb
-                    or "<!-- parked-triage: blocked-on:#" in cb
+                    or "<!-- parked-triage:" in cb
                 ):
                     continue
                 handoffs += 1
