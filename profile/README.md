@@ -9,6 +9,7 @@
 <p><strong>A programming language designed to be written by language models and read by people — compiling one uniform source to CPUs, GPUs, and host languages.</strong></p>
 
 <p>
+  <a href="https://faberlang.github.io/proof/papers/00-introducing-faber.pdf"><img alt="Paper 00: Introducing Faber (PDF)" src="https://img.shields.io/badge/paper-Introducing%20Faber%20(PDF)-1f4e79?style=flat-square" /></a>
   <a href="https://github.com/faberlang/releases/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/faberlang/releases?style=flat-square&label=release&color=c48a3a" /></a>
   <a href="https://faberlang.dev"><img alt="Docs" src="https://img.shields.io/badge/docs-faberlang.dev-0284c7?style=flat-square" /></a>
   <a href="https://faberlang.dev/llms.txt"><img alt="llms.txt" src="https://img.shields.io/badge/agents-llms.txt-6366f1?style=flat-square" /></a>
@@ -16,6 +17,7 @@
 </p>
 
 <p>
+  <a href="https://faberlang.github.io/proof/papers/00-introducing-faber.pdf"><strong>Paper 00 (PDF)</strong></a> ·
   <a href="#install"><strong>Install</strong></a> ·
   <a href="#the-ecosystem"><strong>Ecosystem</strong></a> ·
   <a href="#for-coding-agents"><strong>For Coding Agents</strong></a> ·
@@ -25,6 +27,9 @@
 </div>
 
 ---
+
+> [!TIP]
+> **Read the introductory technical paper:** [**Paper 00 — *Introducing Faber: A Post-Keyboard Language for Automated Authorship and Human Review* (PDF)**](https://faberlang.github.io/proof/papers/00-introducing-faber.pdf) · [All technical papers](https://faberlang.github.io/proof/) · [LaTeX source & verified examples](https://github.com/faberlang/proof/tree/main/papers/00-introducing-faber)
 
 > [!WARNING]
 > **Experimental through version 1.** The language changes constantly, and
@@ -129,7 +134,7 @@ Each repository's README states its own maturity and status.
 | Repository | Focus |
 | --- | --- |
 | [**faberlang/gradus**](https://github.com/faberlang/gradus) | JAX-shaped autograd and ML library (gradients, losses, optimizers, NN, Metal/GGUF kernels, training) |
-| [**faberlang/proof**](https://github.com/faberlang/proof) | Real-world Faber workloads, simulations, ML inference/training, and CPU/GPU benchmarks |
+| [**faberlang/proof**](https://github.com/faberlang/proof) | Technical paper series ([Paper 00](https://faberlang.github.io/proof/papers/00-introducing-faber.pdf)), real-world Faber workloads, simulations, ML inference/training, and CPU/GPU benchmarks |
 | [**faberlang/triga**](https://github.com/faberlang/triga) | Graphics and geometry library |
 | [**faberlang/tela**](https://github.com/faberlang/tela) | UI and view library with browser seam (DOM, Canvas2D) |
 | [**faberlang/tree-sitter-faber**](https://github.com/faberlang/tree-sitter-faber) | Tree-sitter grammar and editor syntax highlighting |
