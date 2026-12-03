@@ -172,6 +172,7 @@ def record(path):
     a = raw.get("structured_output")
     keys = ("asks", "done_evidence", "premise_note", "operator_question", "tree_check", "cross_check")
     ok = (isinstance(a, dict) and a.get("done_on_main") in ("yes", "partly", "no")
+          and a.get("size") in ("s", "m", "l", "xl")
           and all(isinstance(a.get(k), str) for k in keys)
           and all(isinstance(a.get(k), bool) for k in ("premise_valid", "language_change", "ask_clear", "how_clear", "one_job"))
           and isinstance(a.get("prerequisites"), list) and all(isinstance(x, int) for x in a["prerequisites"]))
@@ -197,7 +198,7 @@ def record(path):
     v, why = derive(a, unproven, on_main, os.environ.get("RULED") == "1")
     pre = sorted(set(a["prerequisites"]) - {int(os.environ["ISSUE"])})
     yn = lambda b: "yes" if b else "no"
-    lines = [f"<!-- triage-outcome: {v} run:{os.environ['RUN_ID']} blocked-by:{','.join(map(str, pre))} -->",
+    lines = [f"<!-- triage-outcome: {v} run:{os.environ['RUN_ID']} blocked-by:{','.join(map(str, pre))} size:{a['size']} -->",
              f"**Triage** ([run]({os.environ['RUN_URL']})): **{v}**, because {why}.", "",
              f"**What it asks:** {a['asks'].strip()}", "",
              "| Question | Answer |", "|---|---|",
@@ -205,6 +206,7 @@ def record(path):
              f"| Premise still valid? | {yn(a['premise_valid'])} |", f"| Language change? | {yn(a['language_change'])} |",
              f"| Clear what is wanted? | {yn(a['ask_clear'])} |", f"| Clear how to build it? | {yn(a['how_clear'])} |",
              f"| One agent job? | {yn(a['one_job'])} |",
+             f"| Estimated size | `size:{a['size']}` |",
              f"| Must wait for | {', '.join(f'#{x}' for x in pre) or 'nothing'} |", ""]
     # P0 (operator 11-23): the triage may judge an issue particularly important; the orchestrator
     # sets the board priority when the verdict sends it to work (ready or plan).

@@ -39,7 +39,9 @@ def plan(path):
 
 def review(path, plan_url):
     data = answer(path)
-    ok = (isinstance(data, dict) and data.get("verdict") in VERDICTS and isinstance(data.get("summary"), str)
+    ok = (isinstance(data, dict) and data.get("verdict") in VERDICTS
+          and data.get("size") in ("s", "m", "l", "xl")
+          and isinstance(data.get("summary"), str)
           and isinstance(data.get("findings"), list)
           and all(isinstance(f, dict) and f.get("severity") in ("blocking", "non-blocking") for f in data["findings"]))
     if not ok:
@@ -66,8 +68,8 @@ def review(path, plan_url):
             "blocking": "blocking findings: the plan goes to another round",
             "split": "more than one agent job: split into the parts below, worked in order",
             "needs-operator": "a person must decide before implementation"}[verdict]
-    lines = [f"<!-- plan-outcome: {verdict} run:{os.environ['RUN_ID']} round:{os.environ['ROUND']} -->",
-             f"**Plan review** (round {os.environ['ROUND']}, of [the plan]({plan_url})): {head}.", "",
+    lines = [f"<!-- plan-outcome: {verdict} run:{os.environ['RUN_ID']} round:{os.environ['ROUND']} size:{data['size']} -->",
+             f"**Plan review** (round {os.environ['ROUND']}, of [the plan]({plan_url}), size `size:{data['size']}`): {head}.", "",
              data["summary"].strip(), ""]
     if verdict == "split":
         lines += ["**Parts** (created as sub-issues of this issue, in this order):", ""]

@@ -2,7 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["asks", "done_on_main", "done_evidence", "premise_valid", "premise_note", "language_change",
-               "ask_clear", "how_clear", "one_job", "prerequisites", "operator_question", "tree_check", "cross_check", "p0"],
+               "ask_clear", "how_clear", "one_job", "size", "prerequisites", "operator_question", "tree_check", "cross_check", "p0"],
   "properties": {
     "asks": {"type": "string", "description": "What it asks, in one line."},
     "done_on_main": {
@@ -16,6 +16,11 @@
     "ask_clear": {"type": "boolean", "description": "Is it clear WHAT is wanted (the outcome and how to tell it is met)?"},
     "how_clear": {"type": "boolean", "description": "Is it clear HOW to build it, well enough that an agent can follow without a design pass?"},
     "one_job": {"type": "boolean", "description": "Is the remaining work one agent job (about 30 minutes, one pull request that merges alone)? False when it bundles independent features or needs ordered steps."},
+    "size": {
+      "type": "string",
+      "enum": ["s", "m", "l", "xl"],
+      "description": "Estimated implementation/fix effort: s (can implement/fix in < 5 mins), m (can implement/fix in < 30 mins), l (takes several hours or needs to be split over multiple sessions), xl (anything bigger than l)."
+    },
     "prerequisites": {"type": "array", "items": {"type": "integer"}, "description": "Open issue numbers that must land before this one can (an ordering, not a mere relation). Empty when none."},
     "operator_question": {"type": "string", "description": "A decision only the operator can make before anything else can happen (a ruling, a policy trade-off, a baseline to choose, what the issue even wants), written as a question with the options and your recommendation. Empty when there is none. Uncertainty you could resolve by reading or by the case results is not an operator question. One line each for the question, the options and the recommendation."},
     "tree_check": {"type": "string", "description": "What you verified in the live tree and its history, one bullet per fact: path, symbol, refusal, case result or SHA. At most six bullets."},

@@ -3,6 +3,7 @@
   "additionalProperties": false,
   "required": [
     "verdict",
+    "size",
     "summary",
     "findings"
   ],
@@ -16,6 +17,16 @@
         "needs-operator"
       ],
       "description": "clear: an implementation agent can follow the plan in one job. blocking: the plan is wrong or incomplete in a way another planning round can fix. split: the work is more than one agent job. needs-operator: implementation cannot start until a person decides something."
+    },
+    "size": {
+      "type": "string",
+      "enum": [
+        "s",
+        "m",
+        "l",
+        "xl"
+      ],
+      "description": "Estimated implementation/fix effort: s (can implement/fix in < 5 mins), m (can implement/fix in < 30 mins), l (takes several hours or needs to be split over multiple sessions), xl (anything bigger than l)."
     },
     "summary": {
       "type": "string",
