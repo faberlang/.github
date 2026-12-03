@@ -18,13 +18,14 @@ SCHEMA = os.path.join(os.environ.get("ORG_TOOLS", os.path.join(ROOT, ".github"))
 PI_JSON = os.path.join(os.environ.get("ORG_TOOLS", os.path.join(ROOT, ".github")), "agent/pi-json")
 EXCLUDED_LABELS = {
     "status:ready", "status:plan", "status:running", "status:triage",
-    "epic", "other-repo", "needs:human", "needs-human", "needs:judge", "blocked-on",
+    "epic", "other-repo", "needs:human", "needs-human", "needs:judge", "needs:cto", "blocked-on",
 }
 VALID_OUTCOMES = {
     "close_done",
     "hand_to_hub",
     "blocked",
     "route_judge",
+    "route_cto",
     "split_epic",
     "needs_human_language",
     "needs_human_unclear",
@@ -300,9 +301,10 @@ Your job is triage-first unblocking of parked issue `#{issue['number']}` (assign
    - **`hand_to_hub`**: Ready for hub implementation (`target_status: "status:ready"`) or architectural planning (`target_status: "status:plan"`). **Even if the fix is minor (1–3 files), you CANNOT submit a PR directly — route it here with `target_status: "status:ready"`, exact `file:line` fix instructions, and the exact verification command so a hub agent lane implements and proves it.** **Do NOT choose `hand_to_hub` if the issue is parked solely because agent lanes prohibit `cargo build -p faber`, `faber corpus`, or physical Metal/CUDA hardware execution** (use `needs_human_unclear` instead so local Mac/CUDA automation can run the verification and close it). The runner will remove `status:parked`, unassign `{ASSIGNEE}`, and add `target_status`.
    - **`blocked`**: Blocked on another issue. Grep `{open_issues_path}` first: if an open issue already tracks the blocker, set `existing_blocker` to its number; otherwise provide `new_blocker` (`title`, `body` referencing `Unblocks #{issue['number']}`) to file as unassigned `status:plan`. **Do NOT choose `blocked` with `new_blocker` to request an "authorized verification lane", `faber corpus` run, post-merge verification receipt, or physical Metal/CUDA/stage-4b CI execution** — hub agent lanes cannot run those either, so filing a `status:plan` blocker just loops; use `needs_human_unclear` on this issue instead. Issue stays parked & assigned with `blocked-on`.
    - **`route_judge`**: An open PR linked to this issue is deadlocked on a `pr-review` / policy disagreement that needs `T0` Judge adjudication (`hub-judge.timer`). Set `pr_number` to that open PR's number; the runner will label the PR `needs:judge`.
+   - **`route_cto`**: Technical/architectural blocker, conflicting implementation guidance, or technical ambiguity that can be settled by inspecting the codebase (`hub-cto.timer`). State the exact named technical blockers/questions; the runner adds `needs:cto` (not `needs:human`).
    - **`split_epic`**: Too large for one issue. Provide 2–5 brief, scoped `children` (`title`, `body` referencing `Part of #{issue['number']}`) to file as unassigned `status:plan`. The runner converts `#{issue['number']}` to `epic` and removes `status:parked`.
-   - **`needs_human_language`**: Genuine Faber language gap needing a `**Ruling:**`. State the exact ambiguity, 2–3 concrete options, and your recommendation. Issue stays parked & assigned with `language` label. **Important:** if this issue already carries `language` without `language:ruled`, you MUST NOT choose `hand_to_hub` or `split_epic` — choose `needs_human_language` (or `close_done` if already landed).
-   - **`needs_human_unclear`**: Under-specified/ambiguous requirements, OR implementation is complete and only prohibited local/Metal/CUDA/`faber` hardware verification remains for local automation. State the exact missing decisions or required local verification. Issue stays parked & assigned.
+   - **`needs_human_language`**: Genuine Faber language gap needing a `**Ruling:**`. State the exact ambiguity, 2–3 concrete options, and your recommendation. Issue stays parked & assigned with `language` + `needs:human`. **Important:** if this issue already carries `language` without `language:ruled`, you MUST NOT choose `hand_to_hub` or `split_epic` — choose `needs_human_language` (or `close_done` if already landed).
+   - **`needs_human_unclear`**: Non-technical/product/policy blocker, OR implementation is complete and only prohibited local/Metal/CUDA/`faber` hardware verification remains for local automation. State the exact missing decisions or required local verification. Issue stays parked & assigned with `needs:human`.
 4. Keep `comment` concise, concrete, and actionable (no HTML comments — the runner appends its own anti-thrash markers).
 """
 
@@ -443,6 +445,12 @@ def apply_decision(num, outcome, comment, extra, issue_labels=()):
         gh("issue", "comment", str(num), "-R", REPO, "--body",
            f"{comment}\n\nSplit into: {child_list}.{footer}")
         return f"split into epic ({child_list})"
+
+    if outcome == "route_cto":
+        gh("issue", "edit", str(num), "-R", REPO, "--add-label", "needs:cto")
+        marker = "\n\n<!-- parked-resolver: needs-cto -->"
+        gh("issue", "comment", str(num), "-R", REPO, "--body", comment + marker + footer)
+        return "routed to needs:cto"
 
     if outcome == "needs_human_language":
         gh("issue", "edit", str(num), "-R", REPO, "--add-label", "language", "--add-label", "needs:human")

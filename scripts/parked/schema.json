@@ -10,6 +10,7 @@
         "hand_to_hub",
         "blocked",
         "route_judge",
+        "route_cto",
         "split_epic",
         "needs_human_language",
         "needs_human_unclear"
