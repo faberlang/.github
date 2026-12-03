@@ -79,8 +79,10 @@ answer terse (operator 11-25: air traffic control, not a book): fields and one-l
    settle it.
 9. Is it particularly important to implement soon (P0, which jumps the work queue)? Yes only for a
    regression or wrong result on main, a broken test or pipeline, a correctness bug users hit, or
-   work many open issues wait on; give the evidence. Ordinary features and clean-ups are not P0,
-   however large. Most issues are not.
+   work many open issues wait on; give the evidence. Non-Cranelift emitter-only regressions
+   (`radix-hir-{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}`,
+   `edge-{go,swift,python,ts,rust}`) are NOT P0 (mark normal priority / P2 instead). Ordinary
+   features and clean-ups are not P0, however large. Most issues are not.
 
 The bucket then follows by rule: done -> closed as completed; premise gone -> closed as not
 planned; language -> to the operator; an operator question or an unclear ask -> parked with the
