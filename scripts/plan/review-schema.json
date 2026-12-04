@@ -16,7 +16,7 @@
         "split",
         "needs-operator"
       ],
-      "description": "clear: an implementation agent can follow the plan in one job. blocking: the plan is wrong or incomplete in a way another planning round can fix. split: the work is more than one agent job. needs-operator: implementation cannot start until a person decides something."
+      "description": "clear: an implementation agent can follow the plan in one job (moves issue to status:ready). blocking: the plan is wrong or incomplete in a way another planning round can fix (returns issue to status:plan). split: the work is more than one agent job (creates status:ready sub-issues, parent becomes status:split). needs-operator: implementation cannot start until a person decides something (moves issue to status:parked)."
     },
     "size": {
       "type": "string",
@@ -63,7 +63,7 @@
     },
     "parts": {
       "type": "array",
-      "description": "For split: the parts in order, each one agent job that merges alone. They become sub-issues of this issue, worked in this order.",
+      "description": "For split: the parts in order, each one agent job that merges alone. They become status:ready sub-issues of this issue, ordered by blocked-by edges.",
       "items": {
         "type": "object",
         "additionalProperties": false,
