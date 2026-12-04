@@ -872,7 +872,9 @@ fi
 PROOF=$RUNNER_TEMP/proof-$ISSUE.log
 CHECK_CHANGED="$HERE/check-changed"
 [ -x "$CHECK_CHANGED" ] || CHECK_CHANGED="$HOME/vivi-temporal/bin/check-changed"
-VIVI_BASE=$MAIN CARGO_BUILD_JOBS=8 "$CHECK_CHANGED" main > "$PROOF" 2>&1 \
+env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u DISPATCH_TOKEN \
+  -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+  VIVI_BASE="$MAIN" CARGO_BUILD_JOBS=8 "$CHECK_CHANGED" main > "$PROOF" 2>&1 \
   || { tail -c 2000 "$PROOF"; end_round "the proof failed:
 \`\`\`
 $(tail -n 15 "$PROOF")
