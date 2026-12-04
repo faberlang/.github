@@ -44,10 +44,11 @@ def valid(data):
 
 
 def gh_api(path, payload, token=None):
+    tok = token or os.environ.get("APP_TOKEN") or None
     env = None
-    if token:
+    if tok:
         env = dict(os.environ)
-        env["GH_TOKEN"] = token
+        env["GH_TOKEN"] = tok
     return subprocess.run(["gh", "api", "-X", "POST", path, "--input", "-"],
                           input=json.dumps(payload), capture_output=True, text=True, env=env)
 
