@@ -47,7 +47,8 @@ jobs:
           persist-credentials: false
       - name: Prepare lane (main)
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          GH_FALLBACK_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           : "${LANE_DIR:?this runner is not a lane}"
@@ -64,6 +65,7 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_READ_TOKEN: ${{ github.token }}
           MAX_PRS: ${{ inputs.max_prs }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python3 "$ORG_TOOLS/audit/run-audit"

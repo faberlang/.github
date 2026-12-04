@@ -47,7 +47,8 @@ jobs:
           persist-credentials: false
       - name: Prepare lane (PR #${{ inputs.pr }})
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          GH_FALLBACK_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
@@ -61,14 +62,22 @@ jobs:
           repo=$(bash "$tools/lane/prepare" "refs/pull/${{ inputs.pr }}/merge")
           GH_URL="https://github.com/${{ github.repository }}.git"
           AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-          git -C "$repo" -c "http.https://github.com/.extraheader=$AUTH_HEADER" fetch -q "$GH_URL" "+refs/heads/main:refs/remotes/origin/main" \
-            || git -C "$repo" fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
+          if ! git -C "$repo" -c "http.https://github.com/.extraheader=$AUTH_HEADER" fetch -q "$GH_URL" "+refs/heads/main:refs/remotes/origin/main"; then
+            if [ -n "${GH_FALLBACK_TOKEN:-}" ] && [ "$GH_FALLBACK_TOKEN" != "$GH_TOKEN" ]; then
+              FALLBACK_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_FALLBACK_TOKEN" | base64 | tr -d '\n')"
+              git -C "$repo" -c "http.https://github.com/.extraheader=$FALLBACK_HEADER" fetch -q "$GH_URL" "+refs/heads/main:refs/remotes/origin/main" \
+                || git -C "$repo" fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
+            else
+              git -C "$repo" fetch -q origin "+refs/heads/main:refs/remotes/origin/main"
+            fi
+          fi
           { echo "ORG_TOOLS=$tools"; echo "REVIEW_TOOLS=$tools/review"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
       - name: Review
         working-directory: ${{ env.REPO_DIR }}
         env:
           PR: ${{ inputs.pr }}
           REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash "$ORG_TOOLS/review/run-review"

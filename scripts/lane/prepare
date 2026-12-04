@@ -31,6 +31,18 @@ reclone() {
   if [[ "$url" == https://github.com/* ]] && [ -n "${GH_TOKEN:-}" ]; then
     local auth
     auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+    if ! git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" clone -q "$url" "$repo.new"; then
+      if [ -n "${GH_FALLBACK_TOKEN:-}" ] && [ "$GH_FALLBACK_TOKEN" != "$GH_TOKEN" ]; then
+        rm -rf "$repo.new"
+        auth=$(printf 'x-access-token:%s' "$GH_FALLBACK_TOKEN" | base64 | tr -d '\n')
+        git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" clone -q "$url" "$repo.new"
+      else
+        return 1
+      fi
+    fi
+  elif [[ "$url" == https://github.com/* ]] && [ -n "${GH_FALLBACK_TOKEN:-}" ]; then
+    local auth
+    auth=$(printf 'x-access-token:%s' "$GH_FALLBACK_TOKEN" | base64 | tr -d '\n')
     git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" clone -q "$url" "$repo.new"
   else
     git clone -q "$url" "$repo.new"
@@ -47,6 +59,18 @@ gh_fetch() {
   if [ -n "${GH_TOKEN:-}" ]; then
     local auth
     auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+    if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch -q "$url" "$refspec"; then
+      return 0
+    fi
+    if [ -n "${GH_FALLBACK_TOKEN:-}" ] && [ "$GH_FALLBACK_TOKEN" != "$GH_TOKEN" ]; then
+      auth=$(printf 'x-access-token:%s' "$GH_FALLBACK_TOKEN" | base64 | tr -d '\n')
+      git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch -q "$url" "$refspec"
+      return $?
+    fi
+    return 1
+  elif [ -n "${GH_FALLBACK_TOKEN:-}" ]; then
+    local auth
+    auth=$(printf 'x-access-token:%s' "$GH_FALLBACK_TOKEN" | base64 | tr -d '\n')
     git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch -q "$url" "$refspec"
   else
     git fetch -q "$url" "$refspec"

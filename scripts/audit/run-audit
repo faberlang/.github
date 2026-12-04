@@ -19,11 +19,12 @@ SCHEMA = os.path.join(os.environ.get("ORG_TOOLS", os.path.join(ROOT, ".github"))
 PI_JSON = os.path.join(os.environ.get("ORG_TOOLS", os.path.join(ROOT, ".github")), "agent/pi-json")
 
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import gh_tokens
+
+
 def gh(*args, inp=None, check=True):
-    r = subprocess.run(["gh", *args], capture_output=True, text=True, input=inp, timeout=120)
-    if check and r.returncode:
-        raise RuntimeError(f"gh {' '.join(args[:4])}: {r.stderr.strip()[:300]}")
-    return r.stdout
+    return gh_tokens.run_gh(args, timeout=120, inp=inp, check=check)
 
 
 def sanitize_body(text):
@@ -250,7 +251,7 @@ def main():
                 f.write(build_prompt(pr, diff_clean, diff_path, issues_md, reviews_md, open_issues_path, sha))
 
             r = subprocess.run(["python3", PI_JSON, "--role", "pr-audit", prompt_path, SCHEMA, verdict_path],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=gh_tokens.scrub_env())
             if r.returncode != 0 or not os.path.exists(verdict_path):
                 err = (r.stderr or r.stdout).strip()[-400:]
                 print(f"PR #{num}: auditor failed (rc={r.returncode}): {err}", file=sys.stderr)

@@ -745,7 +745,7 @@ say "running: ${PI_ARGS[*]}"
 # The agent gets no GitHub credentials: the issue is in its brief, and the job does every
 # GitHub step. (2026-11-22: a GLM run spent its last minutes reading other issues.)
 USAGE_REC=$RUNNER_TEMP/usage-$ISSUE.json
-gtimeout -k 30 "$BUDGET_S" env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u DISPATCH_TOKEN \
+gtimeout -k 30 "$BUDGET_S" env -u GH_TOKEN -u GITHUB_TOKEN -u GH_READ_TOKEN -u APP_TOKEN -u GH_ENTERPRISE_TOKEN -u DISPATCH_TOKEN \
   -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
   "${PI_ARGS[@]}" 2>&1 | ISSUE="$ISSUE" ROUND="$ROUND" MODE="$MODE" PI_THINKING="$PI_THINKING" PI_TIER="$AGENT" python3 "$HERE/pi-events" "$ACTIONS" "$FINAL" "$USAGE_REC"
 RC=${PIPESTATUS[0]}
@@ -874,7 +874,7 @@ fi
 PROOF=$RUNNER_TEMP/proof-$ISSUE.log
 CHECK_CHANGED="$HERE/check-changed"
 [ -x "$CHECK_CHANGED" ] || CHECK_CHANGED="$HOME/vivi-temporal/bin/check-changed"
-env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u DISPATCH_TOKEN \
+env -u GH_TOKEN -u GITHUB_TOKEN -u GH_READ_TOKEN -u APP_TOKEN -u GH_ENTERPRISE_TOKEN -u DISPATCH_TOKEN \
   -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
   VIVI_BASE="$MAIN" CARGO_BUILD_JOBS=8 "$CHECK_CHANGED" main > "$PROOF" 2>&1 \
   || { tail -c 2000 "$PROOF"; end_round "the proof failed:

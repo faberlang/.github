@@ -34,13 +34,12 @@ SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo"
 _PERM_CACHE: dict[str, bool] = {}
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import gh_tokens
+
+
 def gh(*args: str, check: bool = True) -> str:
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=90)
-    if proc.returncode != 0:
-        if check:
-            raise RuntimeError(f"gh {' '.join(args[:4])}: {(proc.stderr or proc.stdout).strip()[:300]}")
-        return ""
-    return proc.stdout
+    return gh_tokens.run_gh(args, timeout=90, check=check)
 
 
 def gh_json(*args: str, check: bool = True):
@@ -282,7 +281,7 @@ Use only the sections that actually add new information (omit empty sections):
         validated_plan_path = out / "validated-plan.md"
         prompt_path.write_text(prompt)
 
-        llm_env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+        llm_env = gh_tokens.scrub_env()
         proc = subprocess.run(
             ["python3", str(pi_json), "--max-seconds", "300", "--role", "plan", "--raw", str(prompt_path), str(plan_md_path)],
             capture_output=True, text=True, env=llm_env,
