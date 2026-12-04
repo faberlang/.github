@@ -1,17 +1,17 @@
 #!/bin/bash
-# run-plan: draft an implementation plan for one issue labelled status:plan (the Plan workflow,
-# .github/workflows/plan.yml -> org-plan.yml, on a self-hosted studio runner; dispatched by the reconciler).
+# run-plan: fast spec-clarification pass for one issue labelled status:plan (the Plan workflow,
+# .github/workflows/plan.yml -> org-plan.yml, on a self-hosted studio runner; dispatched by reconciler).
 #
-# One headless read-only run (`pi-json --role plan` resolving hub's synced models.toml; read, grep,
-# find, ls; no bash, no edits, no GitHub token) reads the issue and its comments plus the codebase,
-# and posts the plan in Markdown marked with `<!-- agent-plan run:<id> round:<n> -->`.
+# Clarifies WHAT is being asked, missing edge cases, out-of-scope boundaries, obvious drifted
+# premises, and short observable "Done when" criteria — WITHOUT repeating the original issue or
+# spending 10 minutes mapping files/lines (implementation mapping belongs to the implementer).
 #
-# The reconciler sees that comment and moves the issue from `status:plan` to `status:plan-review`,
-# where Plan Review (org-plan-review.yml) judges it separately. A run that fails to produce a valid
-# plan writes `<!-- agent-plan-failed run:<id> round:<n> -->` (infrastructure).
+# Replaces (or appends) a single fenced `<!-- plan --> ... <!-- /plan -->` section in the issue
+# body while leaving the original issue text above untouched, then posts a 1-line marker comment
+# `<!-- agent-plan run:<id> round:<n> -->` so the reconciler transitions the issue to status:ready.
 #
-# The job changes no labels and no code. Env (from the workflow): ISSUE, ROUND, REPO, GH_TOKEN,
-# RUN_ID, RUN_URL, ORG_TOOLS. Written for macOS /bin/bash 3.2.
+# Env (from the workflow): ISSUE, ROUND, REPO, GH_TOKEN, RUN_ID, RUN_URL, ORG_TOOLS.
+# Written for macOS /bin/bash 3.2.
 set -u
 WORK=$(git rev-parse --show-toplevel) || exit 2
 cd "$WORK" || exit 2
@@ -20,7 +20,7 @@ HERE=$TOOLS/plan
 OUT=$RUNNER_TEMP/plan-$ISSUE
 mkdir -p "$OUT"
 export REPO ISSUE RUN_ID ROUND
-SHA=$(git rev-parse HEAD)
+SHA=$(git rev-parse --short=10 HEAD)
 
 failed() {  # $1 = what went wrong
   echo "::error title=Plan did not complete::$1"
@@ -30,86 +30,65 @@ failed() {  # $1 = what went wrong
 }
 
 run_planner() {  # $1 = prompt file, $2 = output file (resolves `plan` role from hub's models.toml)
-  python3 "$TOOLS/agent/pi-json" --max-seconds 1800 --role plan --raw "$1" "$2.md" 2> "$2.err" || return 1
+  python3 "$TOOLS/agent/pi-json" --max-seconds 300 --role plan --raw "$1" "$2.md" 2> "$2.err" || return 1
   python3 -c 'import json,sys; json.dump({"structured_output": {"plan": open(sys.argv[1]).read()}}, open(sys.argv[2], "w"))' "$2.md" "$2"
 }
 
 python3 "$TOOLS/agent/issue-thread" "$REPO" "$ISSUE" > "$OUT/issue.md" || failed "could not read the issue."
+gh api "repos/$REPO/issues/$ISSUE" -q '.body // ""' > "$OUT/issue-body.md" || failed "could not read the issue body."
 
 RULING=$(python3 "$HERE/../agent/ruling" "$REPO" "$ISSUE" 2>"$OUT/ruling.err"); RC_RULING=$?
 [ $RC_RULING -gt 1 ] && failed "could not read the issue's labels: $(tail -c 300 "$OUT/ruling.err")"
-PLAN_RULE="A change to the Faber language itself needs the operator: say so as a decision, never plan it as settled."
+PLAN_RULE="A change to the Faber language itself needs the operator: list it under Open Questions instead of settling it."
 RULING_TEXT=""
 if [ $RC_RULING -eq 0 ]; then
-  PLAN_RULE="This issue carries \`language:ruled\`: the operator has ruled on its language change (the ruling is below). Plan it as settled within that ruling, across grammar, locale packs, semantics, diagnostics, corpus and the faber skill. Only a question the ruling leaves open is a decision for the operator."
+  PLAN_RULE="This issue carries \`language:ruled\`: the operator has ruled on its language change (below). Treat the ruling as settled; only note questions the ruling explicitly leaves open."
   RULING_TEXT="
-The operator's ruling on this language change (it governs the issue's body where they differ):
+The operator's ruling on this language change (it governs the issue body where they differ):
 
-${RULING:-(No comment begins with Ruling: the issue body is what was ruled. Do not take other comments as the ruling.)}
+${RULING:-(No comment begins with Ruling: the issue body is what was ruled.)}
 "
 fi
 
 cat > "$OUT/plan-prompt.md" <<EOF
-You plan one GitHub issue in repository "$REPO". The request is clear;
-how to implement it is not. You do not implement it. You read the issue, its comments (earlier
-plans, their reviews and a person's replies come first: a new round answers the last review's
-blocking findings and the person's comments), and the code, and you write an implementation plan.
-After you post this plan, the issue moves from \`status:plan\` to \`status:plan-review\` for an
-independent plan review; once cleared, it moves to \`status:ready\` (backlog) and later—when
-promoted to \`status:pick\`—an implementation agent (about 30 minutes, one pull request, no GitHub
-access) follows the plan and a PR reviewer checks the PR against it.
+You clarify the specification for one GitHub issue in repository "$REPO" at commit \`$SHA\` (\`main\`).
+Your output will be placed in a \`## Plan\` section at the bottom of the issue body right underneath
+the original description.
 
-You can read the repository (read, grep, find, ls) at commit $SHA (main); you cannot run anything.
-\`AGENTS.md\` is in your instructions. Only grep \`skills/faberlang/SKILL.md\` or \`skills/faber/SKILL.md\`
-when a specific rule is unclear — do not read either file in full. You may consult the installed
-Shipyard skills \`delivery\` and \`consequences\` (blast radius) as advisory checklists; this prompt
-and \`AGENTS.md\` strictly override them (read-only only; never prescribe disallowed \`cargo build -p faber\`,
-workspace tests, or \`git\`/\`gh\` steps). Your whole reply is the plan, in Markdown: no preamble, no closing remarks.
+**Time & scope budget (CRITICAL):**
+- Finish in **1–2 minutes** (hard cap 5 minutes). Do NOT do a deep codebase research tour.
+- Your job is **WHAT** is being asked and **DONE WHEN** — NOT **HOW** to implement it.
+- Do **NOT** map out files, line numbers, function names, or step-by-step code edits. Finding
+  the right files and writing the code is the implementing agent's job.
+- Do **NOT** repeat or paraphrase what is already stated clearly in the original issue body.
+  Only write the **delta**: missing requirements, edge cases, out-of-scope boundaries, corrections
+  to obviously drifted premises (e.g., a renamed flag/attribute/crate if you notice one in a quick
+  check), and crisp observable acceptance criteria.
 
-Rules:
-- **CTO rulings (\`_CTO:\` / \`<!-- cto-opinion -->\` / \`<!-- cto-outcome: -->\`) are binding technical authority.** Never override a CTO decision, never re-open a settled design choice, never bounce a CTO-resolved issue back to \`needs:human\`/\`status:parked\` as an "operator decision", and never dispatch implementation work when the CTO ruled to close. If a newer commit on \`main\` demonstrably invalidates the CTO's factual premise, escalate back to \`needs:cto\` with the exact conflicting SHA — do not silently overrule.
-- Check every claim against the code; cite file:line. The issue may be stale: say what changed.
-- Choose the right general design, not the expedient one. $PLAN_RULE$RULING_TEXT
-- Mark what you verified in the code and what you inferred.
+**Rules:**
+- **CTO rulings (\`_CTO:\` / \`<!-- cto-opinion -->\`) are binding technical authority.** Never override or reopen a settled CTO decision.
+- $PLAN_RULE$RULING_TEXT
+- Never prescribe disallowed \`cargo build -p faber\`, \`cargo test -p faber\`, \`cargo test --workspace\`, or timing/speedup gates in Done when.
+- Output pure Markdown only (no preamble, no closing remarks, no \`<!-- plan -->\` wrapper — the wrapper is added automatically). Keep it under ~200 words.
 
-The plan, in Markdown. **Terse: air traffic control, not a book.** Fields and
-one-line bullets; no narrative, no restating the issue, no hedging. An agent follows it under a
-30-minute clock. Exactly these sections:
-1. **Ask**: one line. **On main**: what is already done (SHAs), one line.
-2. **Where**: one bullet per place, \`path:line\` and its role (the path the failing case takes).
-3. **Cause**: why it fails today, at most three lines.
-4. **Design**: the chosen design, one line; each rejected option, one line with why.
-5. **Steps**: numbered, one line each (file, function, change); tests (behavior, not source
-   shape) and corpus cases are steps too.
-6. **Verification**: concise outcome-level expectations (1–3 bullets max): what behavior must work
-   and what tests or corpus files verify it (e.g. "a corpus test verifies the fix", targeted
-   \`cargo test --locked -p <crate> <test_name>\`, or \`after_merge\` \`faber\` command). "Done when"
-   describes expectations; tests and the corpus carry exact validation. Never prescribe
-   \`cargo build -p faber\`, \`cargo test -p faber\`, \`cargo test --workspace\`, \`./scripta/test --stage 1-4\`,
-   full-targets corpus sweeps, \`--ignored\` benchmarks, or timing receipts, paired base-vs-branch
-   timing runs, power-state logs, quiet-period measurements, or speedup percentage gates
-   (\`faber perf --compare\`, \`% speedup\` targets — verify Metal/CUDA correctness instead; timing
-   belongs in automated post-merge benchmarks, not per-issue gates). If an
-   issue carries legacy or overly prescriptive verification commands, simplify them to verifiable crate tests / corpus cases.
-7. **Size**: strongly default to "one job". An implementation agent comfortably handles ~100–500 LOC
-   across 1–8 files in one PR (implementation + unit tests + corpus fixtures together). NEVER split
-   tests, edge-case coverage, or small follow-ups (<100 LOC / 1–2 files) into separate parts from
-   the implementation they verify. Only propose a split when the work genuinely spans multiple
-   independent subsystems or >500 LOC / >8 files with distinct verification boundaries — and keep
-   splits coarse (2–4 substantive parts, each carrying its own tests). When splitting: keep parallel
-   parts file-disjoint (chain shared files via dependencies), keep renames with their call sites,
-   put shared foundation types/registries first, and keep tests with the code they verify.
-8. **Operator**: at most three questions, one line each with your recommended answer; or "none".
-Start with \`Read at $SHA.\` Under about 500 words.
+Use only the sections that actually add new information (omit empty sections):
+- **Corrections** — Only if the original description has a stale/wrong premise; one bullet each.
+- **Clarifications & Boundaries** — Ambiguities resolved, key edge cases, and what is explicitly out of scope (1–4 short bullets).
+- **Done when** — 1–4 crisp, observable acceptance checks (behavior or test outcomes, not file checklists).
+- **Open Questions** — Only if a genuine human-only product/language decision is missing; otherwise omit.
 
 $(cat "$OUT/issue.md")
 EOF
+
 run_planner "$OUT/plan-prompt.md" "$OUT/plan.json" \
   || { tail -c 2000 "$OUT/plan.json.err"; failed "the planner exited non-zero."; }
 python3 "$HERE/plan-post" plan "$OUT/plan.json" > "$OUT/plan.md" || failed "the planner gave no valid plan."
-PLAN_URL=$(gh api "repos/$REPO/issues/$ISSUE/comments" -f body="<!-- agent-plan run:$RUN_ID round:$ROUND -->
-**Implementation plan** (round $ROUND; read-only; [run]($RUN_URL))
+python3 "$HERE/plan-post" update-body "$OUT/issue-body.md" "$OUT/plan.md" "$SHA" > "$OUT/new-body.md" \
+  || failed "could not render updated issue body."
 
-$(cat "$OUT/plan.md")" -q .html_url) || failed "could not post the plan."
-echo "plan round $ROUND posted: $PLAN_URL"
-echo "**Plan round $ROUND posted (awaiting status:plan-review).** $PLAN_URL" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+gh api -X PATCH "repos/$REPO/issues/$ISSUE" -F "body=@$OUT/new-body.md" >/dev/null \
+  || failed "could not update issue body with plan."
+PLAN_URL=$(gh api "repos/$REPO/issues/$ISSUE/comments" -f body="<!-- agent-plan run:$RUN_ID round:$ROUND -->
+_Plan section updated in issue body at \`$SHA\` ([run]($RUN_URL))._" -q .html_url) || failed "could not post plan marker."
+echo "plan round $ROUND updated issue body: $PLAN_URL"
+echo "**Plan round $ROUND updated issue body.** $PLAN_URL" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
