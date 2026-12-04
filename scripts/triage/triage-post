@@ -98,7 +98,8 @@ def material(d):
     closed_prs.sort(key=lambda p: p.get("closed_at") or p.get("updated_at") or "", reverse=True)
     latest_judge_or_cto_ts = max(
         [c.get("created_at") or "" for c in trusted_comments
-         if (c.get("body") or "").strip().startswith(("<!-- judge-verdict", "<!-- cto-opinion -->"))]
+         if (c.get("body") or "").strip().startswith(("<!-- judge-verdict", "<!-- cto-opinion -->", "_CTO:"))
+         or "<!-- cto-outcome:" in (c.get("body") or "")]
         or [""]
     )
     latest_bounce_ts = max(
@@ -110,6 +111,7 @@ def material(d):
     latest_fail_ts = max(latest_bounce_ts, latest_pr_close_ts)
     has_failed_pr = bool(closed_prs or latest_bounce_ts)
     failed_after_judge_or_cto = bool(latest_judge_or_cto_ts and latest_fail_ts > latest_judge_or_cto_ts)
+    has_unadjudicated_failed_pr = bool(has_failed_pr and (not latest_judge_or_cto_ts or latest_fail_ts > latest_judge_or_cto_ts))
     fp_lines = [
         f"# Failed / Closed PRs for #{n}",
         f"- Prior trusted Judge or CTO comment on this issue: {'yes (' + latest_judge_or_cto_ts[:19] + ')' if latest_judge_or_cto_ts else 'no'}",
@@ -135,7 +137,7 @@ def material(d):
         f.write("\n".join(fp_lines) + "\n")
     with open(f"{d}/meta.json", "w") as f:
         json.dump({
-            "has_failed_pr": has_failed_pr,
+            "has_failed_pr": has_unadjudicated_failed_pr,
             "failed_after_judge_or_cto": failed_after_judge_or_cto,
         }, f)
     # In the order the issue cites them (the body first), not alphabetically, when there are many.

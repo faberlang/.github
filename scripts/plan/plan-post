@@ -17,7 +17,7 @@ import re
 import sys
 
 VERDICTS = ("clear", "blocking", "split", "needs-operator")
-PLAN_BLOCK_RE = re.compile(r"(?:\r?\n)*(?:---(?:\r?\n)+)?<!--\s*plan\s*-->.*?<!--\s*/plan\s*-->\s*", re.S)
+PLAN_BLOCK_RE = re.compile(r"<!--\s*plan\s*-->.*?<!--\s*/plan\s*-->", re.S)
 
 
 def answer(path):
@@ -47,13 +47,16 @@ def update_body(body_path, plan_path, sha):
         sys.exit("empty plan body")
     plan_md = re.sub(r"^<!--\s*plan\s*-->\s*", "", plan_md)
     plan_md = re.sub(r"\s*<!--\s*/plan\s*-->$", "", plan_md).strip()
-    base = PLAN_BLOCK_RE.sub("", orig).rstrip()
     header = f"## Plan (verified at `{sha}`)" if sha else "## Plan"
     block = f"<!-- plan -->\n{header}\n\n{plan_md}\n<!-- /plan -->"
-    if base:
-        print(f"{base}\n\n---\n{block}")
+    if PLAN_BLOCK_RE.search(orig):
+        print(PLAN_BLOCK_RE.sub(lambda _: block, orig, count=1).rstrip())
     else:
-        print(block)
+        base = orig.rstrip()
+        if base:
+            print(f"{base}\n\n---\n{block}")
+        else:
+            print(block)
 
 
 def review(path, plan_url):

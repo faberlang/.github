@@ -175,15 +175,39 @@ def is_trusted(c):
         perm_cache[login] = json.loads(r_p.stdout).get("permission", "") in ("admin", "maintain", "write")
     return perm_cache[login]
 
-verdicts = []
+pr_verdicts = []
 for line in r_cm.stdout.splitlines():
     if not line.strip():
         continue
     c = json.loads(line)
     body = (c.get("body") or "").strip()
     if body.startswith("<!-- judge-verdict") and is_trusted(c):
-        verdicts.append(("pr", body))
-if not verdicts:
+        pr_verdicts.append(body)
+
+pr_result = None
+pr_binding = False
+if pr_verdicts:
+    latest = pr_verdicts[-1]
+    m = re.search(r"<!-- judge-verdict sha:([0-9a-f]+)", latest)
+    v_sha = m.group(1) if m else ""
+    if not v_sha:
+        pr_result = f"NONBINDING\n_Status: verdict has no commit SHA (non-binding context only)_\n\n{latest}"
+    else:
+        chk = subprocess.run(["git", "merge-base", "--is-ancestor", v_sha, pr_sha], capture_output=True)
+        if chk.returncode != 0:
+            pr_result = f"NONBINDING\n_Status: judge commit `{v_sha}` is not an ancestor of PR head `{pr_sha[:12]}` (non-binding for OVERRULE; cannot verify intervening changes)_\n\n{latest}"
+        else:
+            # Diff against HEAD (the actual merged tree under review, capturing both PR and base changes).
+            r_diff = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", v_sha, "HEAD"], capture_output=True, text=True)
+            if r_diff.returncode != 0:
+                sys.exit(f"git diff {v_sha} HEAD failed: {(r_diff.stderr or r_diff.stdout).strip()[-200:]}")
+            changed = [p for p in r_diff.stdout.split("\0") if p]
+            clist = ", ".join(f"`{p}`" for p in changed) if changed else "(none)"
+            pr_result = f"BINDING\n_Status: judge commit `{v_sha}` vs reviewed tree `HEAD` (`{pr_sha[:12]}`). Files changed since ruling ({len(changed)}): {clist}_\n\n{latest}"
+            pr_binding = True
+
+issue_verdicts = []
+if not pr_binding:
     for iss_n in linked_issues:
         r_ic = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/issues/{iss_n}/comments", "-q", ".[]"], capture_output=True, text=True)
         if r_ic.returncode != 0:
@@ -194,28 +218,14 @@ if not verdicts:
             c = json.loads(line)
             body = (c.get("body") or "").strip()
             if body.startswith("<!-- judge-verdict") and is_trusted(c):
-                verdicts.append(("issue", body))
-if verdicts:
-    src_kind, latest = verdicts[-1]
-    if src_kind == "issue":
-        print(f"BINDING\n_Status: binding issue-level T0 Judge guidance posted on linked issue before this PR attempt._\n\n{latest}")
-    else:
-        m = re.search(r"<!-- judge-verdict sha:([0-9a-f]+)", latest)
-        v_sha = m.group(1) if m else ""
-        if not v_sha:
-            print(f"NONBINDING\n_Status: verdict has no commit SHA (non-binding context only)_\n\n{latest}")
-        else:
-            chk = subprocess.run(["git", "merge-base", "--is-ancestor", v_sha, pr_sha], capture_output=True)
-            if chk.returncode != 0:
-                print(f"NONBINDING\n_Status: judge commit `{v_sha}` is not an ancestor of PR head `{pr_sha[:12]}` (non-binding for OVERRULE; cannot verify intervening changes)_\n\n{latest}")
-            else:
-                # Diff against HEAD (the actual merged tree under review, capturing both PR and base changes).
-                r_diff = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", v_sha, "HEAD"], capture_output=True, text=True)
-                if r_diff.returncode != 0:
-                    sys.exit(f"git diff {v_sha} HEAD failed: {(r_diff.stderr or r_diff.stdout).strip()[-200:]}")
-                changed = [p for p in r_diff.stdout.split("\0") if p]
-                clist = ", ".join(f"`{p}`" for p in changed) if changed else "(none)"
-                print(f"BINDING\n_Status: judge commit `{v_sha}` vs reviewed tree `HEAD` (`{pr_sha[:12]}`). Files changed since ruling ({len(changed)}): {clist}_\n\n{latest}")
+                issue_verdicts.append(body)
+
+if pr_binding:
+    print(pr_result)
+elif issue_verdicts:
+    print(f"BINDING\n_Status: binding issue-level T0 Judge guidance posted on linked issue before this PR attempt._\n\n{issue_verdicts[-1]}")
+elif pr_result:
+    print(pr_result)
 PY
 ) || {
   echo "::error title=PR review did not run::could not read PR judge comments ($(tail -c 300 "$OUT/judge.err"))"
