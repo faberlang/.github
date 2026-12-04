@@ -4,8 +4,8 @@
 Triggered immediately when `status:plan` is applied to an issue (or via workflow_dispatch).
 Clarifies WHAT is being asked and DONE WHEN (without deep codebase mapping), replaces/appends a
 single fenced `<!-- plan --> ... <!-- /plan -->` section in place in the issue body, posts a 1-line
-`<!-- agent-plan -->` marker comment, and transitions `status:plan` -> `status:ready` (or directly
-to `status:pick` dropping `status:auto` when `status:auto` is present and the issue is eligible).
+`<!-- agent-plan -->` marker comment, and transitions `status:plan` -> `status:ready` (letting
+event-driven `status-ready.yml` promote to `status:pick` when `status:auto` is set).
 
 Env: REPO, ISSUE, GH_TOKEN, RUN_ID, RUN_URL, ORG_TOOLS, optional ACTOR, EVENT_NAME, MODELS_TOML.
 """
@@ -85,10 +85,35 @@ def add_labels(names: list[str], existing: set[str]) -> None:
     gh(*cmd)
 
 
+def delete_label(lb: str) -> None:
+    proc = subprocess.run(
+        ["gh", "api", "-X", "DELETE", f"repos/{REPO}/issues/{ISSUE}/labels/{quote(lb, safe='')}"],
+        capture_output=True, text=True, timeout=90,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip()
+        if "404" in err or "Not Found" in err:
+            return
+        raise RuntimeError(f"DELETE label {lb}: {err[:300]}")
+
+
+def trigger_label(lb: str, existing: set[str]) -> None:
+    """Apply a workflow-triggering label, re-applying it if already present so GitHub emits `labeled`."""
+    if lb in existing:
+        delete_label(lb)
+    for attempt in (1, 2):
+        try:
+            gh("api", f"repos/{REPO}/issues/{ISSUE}/labels", "-f", f"labels[]={lb}")
+            return
+        except RuntimeError:
+            if attempt == 2:
+                raise
+
+
 def remove_labels(names: tuple[str, ...], existing: set[str]) -> None:
     for lb in names:
         if lb in existing:
-            gh("api", "-X", "DELETE", f"repos/{REPO}/issues/{ISSUE}/labels/{quote(lb, safe='')}", check=False)
+            delete_label(lb)
 
 
 def clear_label() -> None:
@@ -130,20 +155,14 @@ def apply_labels() -> str:
         remove_labels((LABEL, "status:plan-review", "status:auto", "status:ready", "status:pick", "status:claimed"), existing)
         return "parked (unruled language)"
 
-    auto_ok = (
-        "status:auto" in existing
-        and not fresh.get("assignees")
-        and "kernel" not in existing
-        and not ({"needs:judge", "needs:cto", "needs:metal", "needs:cuda"} & existing)
-        and not never_worked(existing)
-    )
-    if auto_ok:
-        add_labels(["status:pick"], existing)
-        remove_labels((LABEL, "status:plan-review", "status:ready", "status:auto", "status:claimed", "status:parked", "needs:human", "needs-human", "status:triage"), existing)
-        return "ready->pick (status:auto)"
-
-    add_labels(["status:ready"], existing)
-    remove_labels((LABEL, "status:plan-review", "status:parked", "needs:human", "needs-human", "status:triage", "status:pick", "status:claimed"), existing)
+    drop = (LABEL, "status:plan-review", "status:parked", "needs:human", "needs-human", "status:triage", "status:pick", "status:claimed")
+    if "status:auto" in existing:
+        # Remove hold labels before emitting status:ready so status-ready.yml sees clean state.
+        remove_labels(drop, existing)
+        trigger_label("status:ready", existing)
+    else:
+        add_labels(["status:ready"], existing)
+        remove_labels(drop, existing)
     return "ready"
 
 
