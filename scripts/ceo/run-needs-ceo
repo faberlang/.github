@@ -204,7 +204,7 @@ def _rule_pick_pool_healthy(state: dict) -> str | None:
     ):
         return (
             f"Unblocked `status:pick` pool is already healthy (`{m['unblocked_pick']}` >= `{PICK_WATERMARK}`), "
-            f"with `0` stuck agent PRs and `0` unpicked `remediate:p0` issues."
+            f"with `0` stuck agent PRs and `0` unpicked `priority:p0` issues."
         )
     return None
 
@@ -249,9 +249,24 @@ def has_open_sub_issues(it: dict) -> bool:
     return int(subs.get("total") or 0) > int(subs.get("completed") or 0)
 
 
+P0_LABELS = {"priority:p0", "remediate:p0"}
+P1_LABELS = {"priority:p1", "remediate:p1", "special"}
+P2_LABELS = {"priority:p2", "remediate:p2"}
+P3_LABELS = {"priority:p3"}
+
+
 def prio_key(it: dict) -> tuple:
     lbls = label_set(it)
-    p = 4 if "remediate:p0" in lbls else (3 if "special" in lbls else (2 if "remediate:p1" in lbls else (1 if "remediate:p2" in lbls else 0)))
+    if lbls & P0_LABELS:
+        p = 4
+    elif lbls & P1_LABELS:
+        p = 3
+    elif lbls & P2_LABELS:
+        p = 2
+    elif lbls & P3_LABELS:
+        p = 0
+    else:
+        p = 1
     unb = int((it.get("issue_dependencies_summary") or {}).get("blocking") or 0)
     ruled = 1 if "language:ruled" in lbls else 0
     return (-p, -unb, -ruled, -it["number"])
@@ -442,10 +457,10 @@ def trace_pick_root_blockers(blocked_picks: list[dict], by_num: dict[int, dict],
     results = []
     for r, pset in sorted(root_to_picks.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         it = nodes.get(r) or {}
-        lbls = sorted(lb for lb in label_set(it) if lb.startswith(("status:", "needs:", "language", "remediate:")) or lb in ("kernel", "special"))
+        lbls = sorted(lb for lb in label_set(it) if lb.startswith(("status:", "needs:", "language", "priority:", "remediate:")) or lb in ("kernel", "special", "regression"))
         subs_info = []
         for s in sub_issues_map.get(r, []):
-            slbls = sorted(lb for lb in label_set(s) if lb.startswith(("status:", "needs:", "language", "remediate:")) or lb in ("kernel", "special"))
+            slbls = sorted(lb for lb in label_set(s) if lb.startswith(("status:", "needs:", "language", "priority:", "remediate:")) or lb in ("kernel", "special", "regression"))
             subs_info.append({
                 "number": s["number"],
                 "title": (s.get("title") or "")[:90],
@@ -570,7 +585,7 @@ def collect_repo_state(ceo_issue: dict, is_public: bool, flows: dict) -> dict:
                 unblocked_pick.append(it)
         else:
             if (
-                "remediate:p0" in lbls
+                bool(lbls & P0_LABELS)
                 and "needs:human" not in lbls
                 and not is_unruled_language(lbls)
                 and blocked_cnt == 0
@@ -655,7 +670,7 @@ def collect_repo_state(ceo_issue: dict, is_public: bool, flows: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 def fmt_issue_line(it: dict) -> str:
-    lbls = sorted(lb for lb in label_set(it) if lb.startswith(("status:", "needs:", "remediate:", "language")) or lb in ("kernel", "special", "peer:candidate"))
+    lbls = sorted(lb for lb in label_set(it) if lb.startswith(("status:", "needs:", "priority:", "remediate:", "language")) or lb in ("kernel", "special", "regression", "peer:candidate"))
     deps = it.get("issue_dependencies_summary") or {}
     unb = int(deps.get("blocking") or 0)
     asg = [a["login"] for a in (it.get("assignees") or [])]
@@ -708,9 +723,9 @@ Your job is **conceptual repo-wide pipeline orchestration**: look holistically a
    - `status:plan` -> `faber-plan-01..04` (4 lanes): single-pass spec clarification (`<!-- plan -->`) -> `status:ready`.
    - `needs:judge` -> `faber-lang-review-01..02` (2 lanes, shared with CTO): T0 Sol binding adjudication on closed failed PRs (review/idiom/static-gates/HW-verify disagreements) -> `status:ready` or `status:parked` + `needs:human`.
    - `needs:cto` -> `faber-lang-review-01..02` (2 lanes, shared with Judge): binding technical decision on agent no-ops, technical deadlocks, `MAX_PARTS`, or architecture conflicts -> `ready`/`plan`/`close`/`needs-human`/`blocked`.
-   - `status:ready` + `status:auto` -> `status-ready.yml` (deterministic, zero LLM): immediately promotes eligible unassigned issues to `status:pick`.
+   - `status:ready` + (`status:auto` or `priority:p0`/`priority:p1`) -> `status-ready.yml` (deterministic, zero LLM): immediately promotes eligible unassigned issues to `status:pick`.
      - **Important guard:** `status-ready.yml` and `status-triage` still skip `kernel`-labeled issues for bot auto-promotion unless a CTO `ready` ruling exists. If a `kernel`-labeled issue has already been cleared (e.g., by Judge), promote it directly to `status:pick` (removing `status:ready`/`status:auto`).
-   - `status:pick` -> `hub-status-pick.timer` (every 2m, cap `PR_BACKLOG_MAX = {PR_BACKLOG_MAX}` open agent PRs): skips assigned, blocked (`blocked_by > 0`), `status:claimed`, `peer:*`, and unruled `language`. Priority order: `remediate:p0` -> `special` -> `remediate:p1` -> `unblocks` (highest fan-out) -> `language:ruled` -> `remediate:p2` -> recent -> emitter. Adds `agent:<chosen>` + `status:claimed` -> `status-claimed.yml` (`faber-agent-01..20`, 20 lanes).
+   - `status:pick` -> `hub-status-pick.timer` (every 2m, cap `PR_BACKLOG_MAX = {PR_BACKLOG_MAX}` open agent PRs): skips assigned, blocked (`blocked_by > 0`), `status:claimed`, `peer:*`, and unruled `language`. Priority order: `priority:p0` -> `priority:p1` -> `unblocks` (highest fan-out) -> `language:ruled` -> `priority:p2` -> recent -> `priority:p3`/emitter. Adds `agent:<chosen>` + `status:claimed` -> `status-claimed.yml` (`faber-agent-01..20`, 20 lanes).
    - Open PRs -> `reconciler` merges green PRs, retries failures (up to 3 rounds), or closes + bounces to `status:triage` + `status:auto`. Any `agent/issue-N` PR open >10m whose issue `N` is closed or not in `status:pick` gets labeled `status:stuck`.
 2. **Hard Boundaries (enforced by Python executor):**
    - **NEVER touch `needs:human` issues** (that queue belongs exclusively to the operator).
@@ -732,7 +747,7 @@ Your job is **conceptual repo-wide pipeline orchestration**: look holistically a
 - `status:pick`: **{m['unblocked_pick']} unblocked** (watermark {PICK_WATERMARK}) / **{m['blocked_pick']} blocked**
 - Open `agent/*` PRs: **{m['open_agent_prs']}** / {PR_BACKLOG_MAX} | `status:stuck` agent PRs: **{m['stuck_agent_prs']}**
 - Active workflow runs: `{json.dumps(m['active_runs_by_workflow'], sort_keys=True)}`
-- Actionable `status:ready`: **{m['actionable_ready']}** | Unpicked `remediate:p0`: **{m['unpicked_p0']}**
+- Actionable `status:ready`: **{m['actionable_ready']}** | Unpicked `priority:p0`: **{m['unpicked_p0']}**
 - Hygiene pools: stale `status:claimed`={m['stale_claimed']}, 100%-done parents={m['done_parents']}, assigned-without-`needs:human`={m['assigned_no_human']}
 - Backlog pools: legacy `status:parked` (no `needs:human`)={m['legacy_parked_no_human']}, unlabeled leaf={m['unlabeled_leaf']}
 - Operator queues (hands off): `needs:human`={m['needs_human']}, unruled `language`={m['unruled_language']}
@@ -743,7 +758,7 @@ Your job is **conceptual repo-wide pipeline orchestration**: look holistically a
 ## 2. Root Blockers of Blocked `status:pick` Issues ({len(root_blockers)} roots)
 {chr(10).join(blocker_lines) or '(none)'}
 
-## 3. Unpicked `remediate:p0` ({len(state['unpicked_p0'])})
+## 3. Unpicked `priority:p0` ({len(state['unpicked_p0'])})
 {chr(10).join(fmt_issue_line(it) for it in state['unpicked_p0'][:15]) or '(none)'}
 
 ## 4. Hygiene Candidates
@@ -767,7 +782,7 @@ Your job is **conceptual repo-wide pipeline orchestration**: look holistically a
 1. **Clear stuck `agent/*` PRs** (merge all-green `CLEAN` orphaned PRs; close obsolete/superseded ones).
 2. **Unblock stranded `status:pick` chains:** route root blockers (or open sub-issues of `status:split` roots) using `status:auto` + the right stage (`needs:judge` for failed PR review/idiom/static-gates/HW disputes, `needs:cto` for agent no-op/technical deadlocks/`MAX_PARTS`, `status:plan` for missing PR / unclear spec; reopen falsely closed dependencies if CTO comments prove they never landed).
 3. **Clean mechanical hygiene:** strip stale `status:claimed`, unassign non-`needs:human` issues, send 100%-done parents to `status:triage` (not blind-closing without verification unless clearly empty/complete).
-4. **Top up `status:pick` up to watermark ({PICK_WATERMARK}):** promote highest-leverage `actionable_ready` items (`remediate:p0`/`special`/`remediate:p1`/highest `unblocks`/`language:ruled`) by adding `status:pick` and removing `status:ready`/`status:auto` (stay within headroom `{pick_headroom}`).
+4. **Top up `status:pick` up to watermark ({PICK_WATERMARK}):** promote highest-leverage `actionable_ready` items (`priority:p0`/`priority:p1`/highest `unblocks`/`language:ruled`/`priority:p2`) by adding `status:pick` and removing `status:ready`/`status:auto` (stay within headroom `{pick_headroom}`).
 5. **Keep `faber-triage` steadily draining the backlog:** send a paced batch (up to headroom `{triage_headroom}`) of legacy `status:parked` (no `needs:human`) and unlabeled leaf issues to `status:triage` (WITHOUT `status:auto`, removing `status:parked` if present).
 
 Return ONLY valid JSON matching the required schema.
@@ -879,13 +894,15 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
                 return None
         return it
 
-    def check_caps_for_add(tag: str, add_l: list[str], existing: set[str], it: dict | None = None) -> str | None:
+    def check_caps_for_add(tag: str, add_l: list[str], existing: set[str], it: dict | None = None, rem_l: list[str] | None = None) -> str | None:
         add_s = set(add_l)
+        rem_s = set(rem_l or ())
+        after = (existing - rem_s) | add_s
         if "language:ruled" in add_s:
             return "CEO cannot grant `language:ruled`"
         if add_s & PROTECTED_LABELS:
             return "cannot add protected CEO labels"
-        if is_unruled_language(existing | add_s) and (add_s & (TRIGGER_LABELS | {"status:auto"})):
+        if is_unruled_language(after) and (add_s & (TRIGGER_LABELS | {"status:auto"})):
             return "unruled `language` gate"
         if "status:triage" in add_s and used["triage"] >= triage_headroom:
             return f"triage cap reached ({triage_headroom})"
@@ -893,10 +910,11 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
             return f"plan cap reached ({MAX_PLAN_PER_CYCLE})"
         if (add_s & {"needs:judge", "needs:cto"}) and used["judge_cto"] >= MAX_JUDGE_CTO_PER_CYCLE:
             return f"judge/cto cap reached ({MAX_JUDGE_CTO_PER_CYCLE})"
-        # Promoting to status:pick directly OR via status:ready + status:auto counts against pick_headroom
+        # Promoting to status:pick directly OR via resulting status:ready + (status:auto | priority:p0/p1) counts against pick_headroom
+        auto_prom_set = {"status:auto", "priority:p0", "priority:p1"}
         promotes_pick = (
             ("status:pick" in add_s and "status:pick" not in existing)
-            or ("status:auto" in add_s and ("status:ready" in (existing | add_s)))
+            or ("status:ready" in after and bool(after & auto_prom_set) and (bool(add_s & auto_prom_set) or "status:ready" in add_s))
         )
         if promotes_pick:
             if used["pick_promote"] >= pick_headroom:
@@ -904,21 +922,26 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
             if it is not None:
                 if it.get("assignees"):
                     return "cannot promote assigned issue to status:pick"
-                if (existing & {"epic", "other-repo", "status:releasing", "status:bundled"}) or has_peer_label(existing):
+                if (after & {"epic", "other-repo", "status:releasing", "status:bundled"}) or has_peer_label(after):
                     return "issue carries non-workable label for status:pick"
                 if has_open_sub_issues(it):
                     return "cannot promote parent issue with open sub-issues to status:pick"
         return None
 
-    def record_caps_for_add(add_l: list[str], existing_before: set[str]) -> None:
+    def record_caps_for_add(add_l: list[str], existing_before: set[str], rem_l: list[str] | None = None) -> None:
         add_s = set(add_l)
+        after = (existing_before - set(rem_l or ())) | add_s
         if "status:triage" in add_s:
             used["triage"] += 1
         if "status:plan" in add_s:
             used["plan"] += 1
         if add_s & {"needs:judge", "needs:cto"}:
             used["judge_cto"] += 1
-        if ("status:pick" in add_s and "status:pick" not in existing_before) or ("status:auto" in add_s and "status:ready" in (existing_before | add_s)):
+        auto_prom_set = {"status:auto", "priority:p0", "priority:p1"}
+        if (
+            ("status:pick" in add_s and "status:pick" not in existing_before)
+            or ("status:ready" in after and bool(after & auto_prom_set) and (bool(add_s & auto_prom_set) or "status:ready" in add_s))
+        ):
             used["pick_promote"] += 1
 
     # 1. Unassign ops (only when issue does NOT carry needs:human)
@@ -981,7 +1004,7 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
             if set(rem_l) & FORBIDDEN_REMOVE_LABELS:
                 rejected.append(f"{tag}: cannot remove protected label(s) {sorted(set(rem_l) & FORBIDDEN_REMOVE_LABELS)}")
                 continue
-            cap_err = check_caps_for_add(tag, add_l, existing, it)
+            cap_err = check_caps_for_add(tag, add_l, existing, it, rem_l)
             if cap_err:
                 rejected.append(f"{tag}: {cap_err}")
                 continue
@@ -1002,7 +1025,7 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
                 it["labels"] = [{"name": lb} for lb in sorted(existing)]
                 by_num[num] = it
             used["total"] += 1
-            record_caps_for_add(add_l, existing_before)
+            record_caps_for_add(add_l, existing_before, rem_l)
             executed.append(f"Reopened #{num} (+{add_l} -{rem_l}) — {reason}")
         except (KeyError, TypeError, ValueError, RuntimeError) as exc:
             rejected.append(f"reopen op failed: {exc}")
@@ -1068,7 +1091,7 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
             if "status:claimed" in rem_l and num in busy_issues:
                 rejected.append(f"{tag}: cannot strip `status:claimed` while issue has active run/PR")
                 continue
-            cap_err = check_caps_for_add(tag, add_l, existing, it)
+            cap_err = check_caps_for_add(tag, add_l, existing, it, rem_l)
             if cap_err:
                 rejected.append(f"{tag}: {cap_err}")
                 continue
@@ -1099,7 +1122,7 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
                 it["labels"] = [{"name": lb} for lb in sorted(existing)]
 
             used["total"] += 1
-            record_caps_for_add(add_l, existing_before)
+            record_caps_for_add(add_l, existing_before, rem_l)
             executed.append(f"#{num} labels +{add_l} -{rem_l} — {reason}")
         except (KeyError, TypeError, ValueError, RuntimeError) as exc:
             rejected.append(f"label op failed: {exc}")

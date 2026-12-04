@@ -200,7 +200,7 @@ def wire_blocked_by(blocked: list[int]) -> None:
             print(f"WARNING: could not add blocked-by #{b} on #{ISSUE}: {exc}", file=sys.stderr)
 
 
-def apply_verdict(verdict: str, blocked: list[int], failed_after_judge_or_cto: bool) -> str:
+def apply_verdict(verdict: str, blocked: list[int], failed_after_judge_or_cto: bool, is_p0: bool = False) -> str:
     fresh = gh_json("api", f"repos/{REPO}/issues/{ISSUE}")
     existing = {lb["name"] for lb in (fresh.get("labels") or [])}
     c_pages = gh_json("api", "--paginate", "--slurp", f"repos/{REPO}/issues/{ISSUE}/comments", check=False) or []
@@ -236,12 +236,22 @@ def apply_verdict(verdict: str, blocked: list[int], failed_after_judge_or_cto: b
         remove_labels((LABEL, "status:pick", "status:claimed", "status:ready", "status:plan", "status:plan-review", "status:auto"), existing)
         return "park"
 
+    if verdict in ("ready", "plan", "judge", "cto"):
+        add_prio: list[str] = []
+        if is_p0 and "priority:p0" not in existing:
+            add_prio.append("priority:p0")
+            remove_labels(("priority:p1", "priority:p2", "priority:p3"), existing)
+        if (is_p0 or bool({"priority:p0", "priority:p1"} & existing)) and "status:auto" not in existing:
+            add_prio.append("status:auto")
+        if add_prio:
+            add_labels(add_prio, existing)
+
     if verdict == "ready":
         wire_blocked_by(blocked)
         fresh = gh_json("api", f"repos/{REPO}/issues/{ISSUE}")
         existing = {lb["name"] for lb in (fresh.get("labels") or [])}
         drop = (LABEL, "status:pick", "status:claimed", "status:plan", "status:plan-review", "status:parked", "needs:human", "needs-human")
-        if "status:auto" in existing:
+        if "status:auto" in existing or bool({"priority:p0", "priority:p1"} & existing):
             # Remove hold labels before emitting status:ready so status-ready.yml sees clean state.
             remove_labels(drop, existing)
             trigger_label("status:ready", existing)
@@ -485,9 +495,10 @@ only what you verified; cite paths and SHAs.
         rec_meta = json.loads(record_meta_file.read_text()) if record_meta_file.exists() else {}
         blocked = [int(x) for x in (rec_meta.get("blocked_by") or [])]
         failed_after = bool(rec_meta.get("failed_after_judge_or_cto"))
+        is_p0 = bool(rec_meta.get("p0"))
 
         gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f", f"body={record_md}")
-        applied = apply_verdict(verdict, blocked, failed_after)
+        applied = apply_verdict(verdict, blocked, failed_after, is_p0=is_p0)
         print(f"status-triage: #{ISSUE} verdict={verdict} applied={applied}")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
