@@ -30,7 +30,9 @@ jobs:
           repository: faberlang/.github
           path: _org_tools
           fetch-depth: 1
-          sparse-checkout: scripts/ready
+          sparse-checkout: |
+            scripts/ready
+            scripts/lib
       - name: Run Status Ready
         env:
           REPO: ${{ github.repository }}
@@ -38,4 +40,5 @@ jobs:
           ACTOR: ${{ github.actor }}
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_READ_TOKEN: ${{ github.token }}
         run: python3 "$GITHUB_WORKSPACE/_org_tools/scripts/ready/run-status-ready"

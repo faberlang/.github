@@ -43,9 +43,13 @@ def valid(data):
                and isinstance(f.get("title"), str) for f in findings)
 
 
-def gh_api(path, payload):
+def gh_api(path, payload, token=None):
+    env = None
+    if token:
+        env = dict(os.environ)
+        env["GH_TOKEN"] = token
     return subprocess.run(["gh", "api", "-X", "POST", path, "--input", "-"],
-                          input=json.dumps(payload), capture_output=True, text=True)
+                          input=json.dumps(payload), capture_output=True, text=True, env=env)
 
 
 def main():
@@ -100,7 +104,7 @@ def main():
                 "title": f"follow-up: {f['title'].strip()}"[:120],
                 "body": issue_body,
                 "labels": ["status:triage"],
-            })
+            }, token=os.environ.get("APP_TOKEN") or None)
             if cr.returncode == 0:
                 existing_keys.add(key)
                 try:

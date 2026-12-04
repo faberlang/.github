@@ -71,13 +71,12 @@ CONCRETE_TIER = {
 _PERM_CACHE: dict[str, bool] = {}
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import gh_tokens
+
+
 def gh(*args: str, check: bool = True) -> str:
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=90)
-    if proc.returncode != 0:
-        if check:
-            raise RuntimeError(f"gh {' '.join(args[:4])}: {(proc.stderr or proc.stdout).strip()[:300]}")
-        return ""
-    return proc.stdout
+    return gh_tokens.run_gh(args, timeout=90, check=check)
 
 
 def gh_json(*args: str, check: bool = True):
@@ -311,6 +310,8 @@ def main() -> int:
     gh_token = os.environ["GH_TOKEN"]
     auth = base64.b64encode(f"x-access-token:{gh_token}".encode()).decode()
     env = dict(os.environ)
+    env.pop("GH_READ_TOKEN", None)
+    env.pop("APP_TOKEN", None)
     env.update({
         "ISSUE": str(ISSUE),
         "AGENT": agent_arg,

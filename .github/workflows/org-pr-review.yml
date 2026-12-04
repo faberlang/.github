@@ -47,7 +47,7 @@ jobs:
           persist-credentials: false
       - name: Prepare lane (PR #${{ inputs.pr }})
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
@@ -69,6 +69,7 @@ jobs:
         env:
           PR: ${{ inputs.pr }}
           REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          GH_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash "$ORG_TOOLS/review/run-review"

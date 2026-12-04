@@ -40,8 +40,12 @@ FIELD_MAX = 6000  # a comment over GitHub's 65,536 characters would not post
 SHA_RE = re.compile(r"\b([0-9a-f]{10,40})\b")
 
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import gh_tokens
+
+
 def gh_items(path):
-    out = subprocess.run(["gh", "api", "--paginate", path], capture_output=True, text=True, check=True).stdout
+    out = gh_tokens.run_gh(["api", "--paginate", path], timeout=120, check=True)
     items, dec, i = [], json.JSONDecoder(), 0
     while i < len(out):
         while i < len(out) and out[i].isspace():

@@ -226,7 +226,7 @@ def main():
     base_prompt = open(prompt_file, encoding="utf-8", errors="replace").read()
     env = {
         k: v for k, v in os.environ.items()
-        if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+        if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_READ_TOKEN", "APP_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "DISPATCH_TOKEN")
     }
     backoffs = [30, 60, 120]
     last_rc = 1
