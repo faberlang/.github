@@ -1,22 +1,17 @@
 #!/bin/bash
-# run-plan: plan one issue labelled status:plan, then review the plan (the Plan workflow,
-# .github/workflows/plan.yml, on a self-hosted studio runner; dispatched by the reconciler).
+# run-plan: draft an implementation plan for one issue labelled status:plan (the Plan workflow,
+# .github/workflows/plan.yml -> org-plan.yml, on a self-hosted studio runner; dispatched by the reconciler).
 #
-# status:plan is for an issue whose request is clear but whose implementation is not (operator
-# 11-22). Two headless runs with read-only tools in a checkout of main:
-#   1. the planner, GLM 5.3 through pi (operator 11-25; read, grep, find, ls), reads the issue and its
-#      comments (earlier plans, their reviews and a person's replies included) and the code, and
-#      replies with the plan in Markdown; it is posted on the issue as `<!-- agent-plan run:<id> round:<n> -->`;
-#   2. a fresh reviewer, Claude Opus (Claude Code: Read, Grep, Glob, Skill, answering in the JSON schema
-#      review-schema.json), which did not write the plan, judges it: clear,
-#      blocking, split or needs-operator. Its comment starts with the outcome marker
-#      `<!-- plan-outcome: <verdict> run:<id> round:<n> -->`.
-# The reconciler reads that marker and moves the issue on (clear -> status:ready; blocking ->
-# another round; split or needs-operator -> parked for a person). A run that could not plan or
-# review writes `plan-outcome: failed`: infrastructure, never a verdict.
+# One headless read-only run (`pi-json --role plan` resolving hub's synced models.toml; read, grep,
+# find, ls; no bash, no edits, no GitHub token) reads the issue and its comments plus the codebase,
+# and posts the plan in Markdown marked with `<!-- agent-plan run:<id> round:<n> -->`.
+#
+# The reconciler sees that comment and moves the issue from `status:plan` to `status:plan-review`,
+# where Plan Review (org-plan-review.yml) judges it separately. A run that fails to produce a valid
+# plan writes `<!-- agent-plan-failed run:<id> round:<n> -->` (infrastructure).
 #
 # The job changes no labels and no code. Env (from the workflow): ISSUE, ROUND, REPO, GH_TOKEN,
-# CLAUDE_CODE_OAUTH_TOKEN, CLAUDE, RUN_ID, RUN_URL. Written for macOS /bin/bash 3.2.
+# RUN_ID, RUN_URL, ORG_TOOLS. Written for macOS /bin/bash 3.2.
 set -u
 WORK=$(git rev-parse --show-toplevel) || exit 2
 cd "$WORK" || exit 2
@@ -29,41 +24,24 @@ SHA=$(git rev-parse HEAD)
 
 failed() {  # $1 = what went wrong
   echo "::error title=Plan did not complete::$1"
-  gh api "repos/$REPO/issues/$ISSUE/comments" -f body="<!-- plan-outcome: failed run:$RUN_ID round:$ROUND -->
+  gh api "repos/$REPO/issues/$ISSUE/comments" -f body="<!-- agent-plan-failed run:$RUN_ID round:$ROUND -->
 **Plan round $ROUND did not complete:** $1 This is infrastructure, not a verdict on the issue. ([run]($RUN_URL))" >/dev/null
   exit 2
 }
 
-# The planner runs GLM 5.3 through pi (operator 2026-11-25), as the agent jobs run their models: read-only
-# tools (read, grep, find, ls; no bash, no edits), no GitHub token, the provider reached through hub's
-# proxy as on every studio. Its answer is the plan's Markdown, wrapped in the shape plan-post reads. The
-# plan's review stays on Claude Opus: a cleared or split verdict puts work into the queue with no person
-# in between, so the gate keeps the stronger reviewer.
-PLAN_BUDGET_S=1500
-glm_plan() {  # $1 = prompt file, $2 = output file (resolves `plan` role from hub's models.toml)
+run_planner() {  # $1 = prompt file, $2 = output file (resolves `plan` role from hub's models.toml)
   python3 "$TOOLS/agent/pi-json" --max-seconds 1800 --role plan --raw "$1" "$2.md" 2> "$2.err" || return 1
   python3 -c 'import json,sys; json.dump({"structured_output": {"plan": open(sys.argv[1]).read()}}, open(sys.argv[2], "w"))' "$2.md" "$2"
 }
 
-claude_run() {  # $1 = prompt file, $2 = schema file, $3 = output file (resolves `plan-review` role from hub's models.toml)
-  python3 "$TOOLS/agent/pi-json" --max-seconds 1800 --role plan-review "$1" "$2" "$3" 2> "$3.err"
-}
+python3 "$TOOLS/agent/issue-thread" "$REPO" "$ISSUE" > "$OUT/issue.md" || failed "could not read the issue."
 
-python3 "$TOOLS/agent/issue-thread" "$REPO" "$ISSUE" > "$OUT/issue.md" || failed "could not read the issue."  # the whole issue (operator 11-25)
-
-# A language change waits for the operator's ruling (`language`); once they rule, the ruling is a comment
-# on the issue and the issue carries `language:ruled` (operator 2026-11-24). From then on the change is
-# approved as ruled: planned, implemented and reviewed against the ruling, not held for a sign-off.
 RULING=$(python3 "$HERE/../agent/ruling" "$REPO" "$ISSUE" 2>"$OUT/ruling.err"); RC_RULING=$?
 [ $RC_RULING -gt 1 ] && failed "could not read the issue's labels: $(tail -c 300 "$OUT/ruling.err")"
 PLAN_RULE="A change to the Faber language itself needs the operator: say so as a decision, never plan it as settled."
-REVIEW_RULE=""
-NEEDS_OPERATOR="a language change"
 RULING_TEXT=""
 if [ $RC_RULING -eq 0 ]; then
   PLAN_RULE="This issue carries \`language:ruled\`: the operator has ruled on its language change (the ruling is below). Plan it as settled within that ruling, across grammar, locale packs, semantics, diagnostics, corpus and the faber skill. Only a question the ruling leaves open is a decision for the operator."
-  REVIEW_RULE=" This issue carries \`language:ruled\` (the ruling is below): a plan that follows the ruling is not a language change without the operator; one that goes beyond it or contradicts it is."
-  NEEDS_OPERATOR="a language change the ruling does not cover"
   RULING_TEXT="
 The operator's ruling on this language change (it governs the issue's body where they differ):
 
@@ -71,14 +49,15 @@ ${RULING:-(No comment begins with Ruling: the issue body is what was ruled. Do n
 "
 fi
 
-# 1. The plan.
 cat > "$OUT/plan-prompt.md" <<EOF
 You plan one GitHub issue in repository "$REPO". The request is clear;
 how to implement it is not. You do not implement it. You read the issue, its comments (earlier
 plans, their reviews and a person's replies come first: a new round answers the last review's
-blocking findings and the person's comments), and the code, and you write an implementation plan
-that an implementation agent (about 30 minutes, one pull request, no GitHub access) can follow,
-and that a reviewer can check its pull request against.
+blocking findings and the person's comments), and the code, and you write an implementation plan.
+After you post this plan, the issue moves from \`status:plan\` to \`status:plan-review\` for an
+independent plan review; once cleared, it moves to \`status:ready\` (backlog) and later—when
+promoted to \`status:pick\`—an implementation agent (about 30 minutes, one pull request, no GitHub
+access) follows the plan and a PR reviewer checks the PR against it.
 
 You can read the repository (read, grep, find, ls) at commit $SHA (main); you cannot run anything.
 \`AGENTS.md\` is in your instructions. Only grep \`skills/faberlang/SKILL.md\` or \`skills/faber/SKILL.md\`
@@ -88,6 +67,7 @@ and \`AGENTS.md\` strictly override them (read-only only; never prescribe disall
 workspace tests, or \`git\`/\`gh\` steps). Your whole reply is the plan, in Markdown: no preamble, no closing remarks.
 
 Rules:
+- **CTO rulings (\`_CTO:\` / \`<!-- cto-opinion -->\` / \`<!-- cto-outcome: -->\`) are binding technical authority.** Never override a CTO decision, never re-open a settled design choice, never bounce a CTO-resolved issue back to \`needs:human\`/\`status:parked\` as an "operator decision", and never dispatch implementation work when the CTO ruled to close. If a newer commit on \`main\` demonstrably invalidates the CTO's factual premise, escalate back to \`needs:cto\` with the exact conflicting SHA — do not silently overrule.
 - Check every claim against the code; cite file:line. The issue may be stale: say what changed.
 - Choose the right general design, not the expedient one. $PLAN_RULE$RULING_TEXT
 - Mark what you verified in the code and what you inferred.
@@ -124,72 +104,12 @@ Start with \`Read at $SHA.\` Under about 500 words.
 
 $(cat "$OUT/issue.md")
 EOF
-glm_plan "$OUT/plan-prompt.md" "$OUT/plan.json" \
+run_planner "$OUT/plan-prompt.md" "$OUT/plan.json" \
   || { tail -c 2000 "$OUT/plan.json.err"; failed "the planner exited non-zero."; }
 python3 "$HERE/plan-post" plan "$OUT/plan.json" > "$OUT/plan.md" || failed "the planner gave no valid plan."
 PLAN_URL=$(gh api "repos/$REPO/issues/$ISSUE/comments" -f body="<!-- agent-plan run:$RUN_ID round:$ROUND -->
-**Implementation plan** (round $ROUND; GLM 5.3, read-only; [run]($RUN_URL))
+**Implementation plan** (round $ROUND; read-only; [run]($RUN_URL))
 
 $(cat "$OUT/plan.md")" -q .html_url) || failed "could not post the plan."
-
-# 2. The review of the plan, by a fresh reviewer that did not write it.
-cat > "$OUT/review-prompt.md" <<EOF
-You review an implementation plan for one GitHub issue in repository "$REPO", before any code is written. You did not write the plan. If it is sound and fits one
-agent job, the issue goes straight to an implementation agent (about 30 minutes, one pull
-request, no GitHub access), which follows it. You have read-only tools (read, grep, find, ls) at
-commit $SHA (main); you cannot run anything. \`AGENTS.md\` is in your instructions; only grep
-\`skills/faberlang/SKILL.md\` or \`skills/faber/SKILL.md\` when a specific rule is unclear. You may
-consult the installed Shipyard skills \`delivery\` and \`consequences\` as advisory checklists only;
-this prompt, its JSON verdict schema, and \`AGENTS.md\` strictly override them.
-
-Judge the plan against the issue and the code:
-- Does it cover the issue's real expectations with verifiable tests/corpus outcomes (1–3 concise
-  expectations, not brittle command scripts)? Do NOT \`clear\` an issue to \`status:ready\` if the
-  plan leaves lane-prohibited verification commands, timing receipts, or quiet-period timing gates
-  as required done-when items — simplify them to targeted crate tests, \`after_merge\` corpus cases,
-  or Metal/CUDA correctness tests (or return \`needs-operator\` only when genuine missing hardware
-  or a human decision blocks implementation).
-- Are its claims true? Check its file:line citations and its account of why the case fails.
-- Is the recommended design the right general one, not the expedient one? Does it break a
-  repository rule (tests weakened, runtime outcomes pinned, a non-lean default build, the MIR
-  interpreter run, a Faber language change without the operator)?$REVIEW_RULE$RULING_TEXT
-- Can an agent follow the steps without guessing?
-
-Then choose one verdict:
-- clear: an agent can follow it in one job (strongly preferred for anything up to ~500 LOC / ~8 files,
-  including implementation + tests + corpus fixtures together). Non-blocking findings may remain.
-- blocking: wrong, incomplete, or over-sliced in a way another planning round can fix (a false claim,
-  a missing done-when item, a step that cannot work, or an unnecessary micro-split that slices a
-  single-PR task or separates tests from implementation into <100 LOC parts — tell the planner to
-  consolidate into "one job"). Each blocking finding says what to fix.
-- split: ONLY when the work genuinely exceeds one 45-minute agent job across multiple independent
-  subsystems or >500 LOC / >8 files. Give 2–4 coarse, substantive parts in order (never tiny
-  <100 LOC slices and never standalone "add tests" parts separated from the code they test), each
-  merging alone with its title, 1–3 concise outcome-level done-when expectations (what works + what
-  test/corpus verifies it, never prohibited shell commands or timing receipts), brief, and dependencies. At most four
-  parts; a genuinely massive epic may split into coarser parts that are planned later.
-- needs-operator: implementation cannot start until a person decides ($NEEDS_OPERATOR, a
-  choice between designs only the operator can make, missing hardware). Give the decisions,
-  each with the options and a recommendation. An open question the plan answers with a
-  reasonable default it states is not a reason for this verdict.
-Report only what you verified. The issue's comments include earlier plans and reviews: stay
-consistent with them; do not block what an earlier review accepted unless the plan changed it. A
-plan or review dated before a later ruling or correction is superseded: a plan that follows it
-there instead of the newer comment is blocking.
-
-$(cat "$OUT/issue.md")
-
-# The plan to review (round $ROUND)
-
-$(cat "$OUT/plan.md")
-EOF
-claude_run "$OUT/review-prompt.md" "$HERE/review-schema.json" "$OUT/review.json" \
-  || { tail -c 2000 "$OUT/review.json.err"; failed "plan review exited non-zero."; }
-export VERDICT_FILE=$OUT/verdict
-rm -f "$VERDICT_FILE"
-python3 "$HERE/plan-post" review "$OUT/review.json" "$PLAN_URL" > "$OUT/review.md" && [ -s "$VERDICT_FILE" ] \
-  || failed "the plan review gave no valid answer."
-gh api "repos/$REPO/issues/$ISSUE/comments" -f body="$(cat "$OUT/review.md")" >/dev/null \
-  || failed "could not post the plan review."
-echo "plan round $ROUND: $(cat "$VERDICT_FILE")"
-echo "**Plan round $ROUND: $(cat "$VERDICT_FILE").** $PLAN_URL" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+echo "plan round $ROUND posted: $PLAN_URL"
+echo "**Plan round $ROUND posted (awaiting status:plan-review).** $PLAN_URL" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

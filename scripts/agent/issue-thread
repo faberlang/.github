@@ -33,7 +33,7 @@ STATE_MARK = "<!-- reconciler "
 # comments since 11-01): the agent job's status and outcome comments, the old feeder's notes, plan
 # records, the reconciler's park, closing and back-to-planning notes.
 RECORDS = ("<!-- agent-status -->", "<!-- agent-outcome: ", "<!-- agent-rounds -->", "<!-- agent-plan ",
-           "<!-- plan-outcome: ", "<!-- triage-outcome: ", "**Parked:**", "**Parked**", "Parked:", "Closed: issue #",
+           "<!-- agent-plan-failed ", "<!-- plan-outcome: ", "<!-- triage-outcome: ", "**Parked:**", "**Parked**", "Parked:", "Closed: issue #",
            "Closed: the agent found nothing", "**Plan round ", "**Agent: ", "Inspected by `agent:",
            "Inspected, no change needed", "Agent run failed:", "Agent started:", "Opened https://",
            "Back to planning:", "**Back to planning", "Split into #", "Triage skipped:")

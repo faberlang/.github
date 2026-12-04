@@ -17,7 +17,7 @@ jobs:
     concurrency:
       group: plan-${{ github.repository }}-${{ inputs.issue }}
       cancel-in-progress: false
-    timeout-minutes: 80
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,7 +36,7 @@ jobs:
           mkdir -p "$LANE_DIR/repos"
           repo=$(bash "$tools/lane/prepare" "main")
           { echo "ORG_TOOLS=$tools"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
-      - name: Plan and review the plan
+      - name: Draft implementation plan
         working-directory: ${{ env.REPO_DIR }}
         env:
           ISSUE: ${{ inputs.issue }}

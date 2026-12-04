@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""plan-post: the structured steps of .github/plan/run-plan, kept out of shell.
+"""plan-post: the structured steps of .github/plan/run-plan and run-plan-review, kept out of shell.
 
-  plan-post plan <claude.json>               print the plan from the planner's structured answer
-  plan-post review <claude.json> <plan-url>  print the review comment; write the verdict to
+  plan-post plan <plan.json>                 print the plan from the planner's answer
+  plan-post review <review.json> <plan-url>  print the review comment; write the verdict to
                                              $VERDICT_FILE as the very last step
 
-Answers are taken from Claude's structured output (--json-schema), never parsed out of prose. A
-missing or invalid answer exits non-zero and writes no verdict: run-plan reports that as a plan
-that did not complete (infrastructure), never as a verdict.
-Env: REPO, ISSUE, RUN_ID, ROUND.
+Review answers are taken from structured JSON output (review-schema.json), never parsed out of
+prose. A missing or invalid answer exits non-zero and writes no verdict: run-plan / run-plan-review
+reports that as infrastructure failure, never as a verdict.
+Env: REPO, ISSUE, RUN_ID, ROUND, optional PLAN_RUN_ID.
 """
 import base64
 import json
@@ -64,15 +64,17 @@ def review(path, plan_url):
                                            "title, done-when, brief and an order naming only earlier parts)."})
     for x in parts if ok_parts else []:  # each brief bounded, so the record always fits in a comment
         x["brief"] = x["brief"][:6000]
-    head = {"clear": "no blocking findings: the issue goes to status:ready",
-            "blocking": "blocking findings: the plan goes to another round",
-            "split": "more than one agent job: split into the parts below, worked in order",
-            "needs-operator": "a person must decide before implementation"}[verdict]
-    lines = [f"<!-- plan-outcome: {verdict} run:{os.environ['RUN_ID']} round:{os.environ['ROUND']} size:{data['size']} -->",
+    head = {"clear": "no blocking findings: moves to `status:ready`",
+            "blocking": "blocking findings: returns to `status:plan` for another round",
+            "split": "more than one agent job: splits into child `status:ready` issues (`status:split`)",
+            "needs-operator": "a person must decide before implementation: moves to `status:parked`"}[verdict]
+    plan_run = os.environ.get("PLAN_RUN_ID", "").strip()
+    plan_run_tok = f" plan-run:{plan_run}" if plan_run.isdigit() else ""
+    lines = [f"<!-- plan-outcome: {verdict} run:{os.environ['RUN_ID']} round:{os.environ['ROUND']} size:{data['size']}{plan_run_tok} -->",
              f"**Plan review** (round {os.environ['ROUND']}, of [the plan]({plan_url}), size `size:{data['size']}`): {head}.", "",
              data["summary"].strip(), ""]
     if verdict == "split":
-        lines += ["**Parts** (created as sub-issues of this issue, in this order):", ""]
+        lines += ["**Parts** (created as `status:ready` sub-issues of this issue, ordered by `blocked-by`):", ""]
         for k, x in enumerate(parts, 1):
             after = f" (after part {', '.join(map(str, x['after']))})" if x["after"] else ""
             lines += [f"{k}. **{x['title'].strip()}**{after}"] + [f"   - [ ] {i}" for i in x["done_when"]]

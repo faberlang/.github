@@ -17,7 +17,7 @@ ROOT = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=Tru
 SCHEMA = os.path.join(os.environ.get("ORG_TOOLS", os.path.join(ROOT, ".github")), "parked/schema.json")
 PI_JSON = os.path.join(os.environ.get("ORG_TOOLS", os.path.join(ROOT, ".github")), "agent/pi-json")
 EXCLUDED_LABELS = {
-    "status:ready", "status:plan", "status:running", "status:triage",
+    "status:ready", "status:plan", "status:plan-review", "status:running", "status:triage",
     "epic", "other-repo", "needs:human", "needs-human", "needs:judge", "needs:cto", "blocked-on",
 }
 VALID_OUTCOMES = {
