@@ -224,7 +224,10 @@ def main():
         schema_text = open(schema_file, encoding="utf-8", errors="replace").read().strip()
 
     base_prompt = open(prompt_file, encoding="utf-8", errors="replace").read()
-    env = {k: v for k, v in os.environ.items() if k != "GH_TOKEN"}
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+    }
     backoffs = [30, 60, 120]
     last_rc = 1
     run_start = time.time()

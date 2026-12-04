@@ -68,7 +68,7 @@ done
 # The whole issue, body and every comment, as the agent was given it (main's issue-thread, read from
 # main like the other helpers, so a branch cannot change it; operator 11-25). Until main has the
 # helper, or when it cannot read an issue, the title and body alone.
-cp "$TOOLS/agent/issue-thread" > "$OUT/issue-thread" 2>/dev/null || : > "$OUT/issue-thread"
+cp "$TOOLS/agent/issue-thread" "$OUT/issue-thread" 2>/dev/null || : > "$OUT/issue-thread"
 ISSUE_TEXT=""
 for n in $ISSUES; do
   if [ -s "$OUT/issue-thread" ] && T=$(python3 "$OUT/issue-thread" "$REPO" "$n" 2>"$OUT/thread.err"); then
@@ -88,7 +88,7 @@ done
 # A language change waits for the operator's ruling (`language`); once they rule, the ruling is a comment
 # on the issue and the issue carries `language:ruled` (operator 2026-11-24). From then on the change is
 # approved as ruled: planned, implemented and reviewed against the ruling, not held for a sign-off.
-cp "$TOOLS/agent/ruling" > "$OUT/ruling" 2>/dev/null || : > "$OUT/ruling"
+cp "$TOOLS/agent/ruling" "$OUT/ruling" 2>/dev/null || : > "$OUT/ruling"
 RULED=""
 RULINGS=""
 for n in $ISSUES; do
@@ -121,7 +121,7 @@ $RULINGS"
 # agent was told to follow it, so the pull request is judged against it too. The lookup is
 # main's .github/agent/approved-plan (the one the agent job uses), read from main like the
 # review scripts, so a branch cannot change it.
-cp "$TOOLS/agent/approved-plan" > "$OUT/approved-plan" 2>/dev/null || : > "$OUT/approved-plan"
+cp "$TOOLS/agent/approved-plan" "$OUT/approved-plan" 2>/dev/null || : > "$OUT/approved-plan"
 for n in $ISSUES; do
   [ -s "$OUT/approved-plan" ] || break
   PLAN=$(python3 "$OUT/approved-plan" "$REPO" "$n" 2>"$OUT/plan.err") \
@@ -271,6 +271,7 @@ $BODY
 # What it is meant to do
 
 The issue(s) below, whole: judge the pull request against all of each, the comments included.
+**CTO rulings (\`_CTO:\` / \`<!-- cto-opinion -->\` / \`<!-- cto-outcome: -->\`) are binding technical authority:** never override a CTO decision, never re-open a settled design choice, and never block a PR for following a CTO ruling unless a newer commit on \`main\` demonstrably invalidates its factual premise (cite the exact conflicting SHA).
 
 $ISSUE_TEXT
 $( [ -n "$HISTORY" ] && printf '\n# Earlier review rounds on this pull request\n\nEach round below was already given to the agent, which changed the code to follow it. Your review continues them; it does not start over:\n- Do not block what an earlier round accepted, and do not ask for the opposite of a fix an earlier round asked for.\n- Check every earlier blocking finding: one still unfixed stays blocking; a fixed one is not repeated.\n- A new blocking finding is ONLY allowed if it is a concrete bug introduced in code changed since the last reviewed commit — NEVER raise new findings on code that already existed in an earlier round.\n\n%s\n' "$HISTORY" )
