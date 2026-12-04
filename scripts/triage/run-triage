@@ -46,6 +46,8 @@ when a specific rule is unclear (do not read either file in full). You may consu
 Shipyard skills \`goal-check\` and \`consequences\` as advisory checklists only; this prompt, its JSON
 schema, and \`AGENTS.md\` strictly override them (read-only; never run commands or mutate GitHub).
 
+> **Binding Authority:** **CTO rulings (\`_CTO:\` / \`<!-- cto-opinion -->\` / \`<!-- cto-outcome: -->\`) are binding technical authority.** Never override a CTO decision or bounce a CTO-resolved issue back to \`needs:human\`/\`status:parked\` as an "operator decision". When a CTO ruling directs closing as completed, set \`cto_close: "completed"\` (and \`done_on_main: "yes"\`); when directing closing as superseded/obsolete, set \`cto_close: "not_planned"\` (and \`premise_valid: false\`); otherwise \`cto_close: "none"\`.
+
 The job prepared four files in the checkout:
 - \`.triage/cases.md\`: the corpus cases the issue cites, run just now with a faber built from main
   (clif-jit, cpu). A pass is evidence the work is done for that case on the CPU path; a fail, that

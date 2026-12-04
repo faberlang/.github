@@ -17,7 +17,7 @@ import re
 import sys
 
 VERDICTS = ("clear", "blocking", "split", "needs-operator")
-PLAN_BLOCK_RE = re.compile(r"\n*(?:---\n+)?<!--\s*plan\s*-->.*?<!--\s*/plan\s*-->\s*", re.S)
+PLAN_BLOCK_RE = re.compile(r"(?:\r?\n)*(?:---(?:\r?\n)+)?<!--\s*plan\s*-->.*?<!--\s*/plan\s*-->\s*", re.S)
 
 
 def answer(path):

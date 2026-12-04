@@ -69,6 +69,13 @@ def material(d):
     me = gh_items(f"repos/{repo}/issues/{n}")[0]
     comments = gh_items(f"repos/{repo}/issues/{n}/comments")
     text = (me.get("body") or "") + "\n" + "\n".join((c.get("body") or "") for c in comments)
+    trusted_assoc = {"OWNER", "MEMBER", "COLLABORATOR"}
+    trusted_bots = {"github-actions[bot]", "faber-romanus-agents[bot]"}
+    def is_trusted_item(item):
+        if item.get("author_association") in trusted_assoc:
+            return True
+        return ((item.get("user") or {}).get("login") or "") in trusted_bots
+    trusted_comments = [c for c in comments if is_trusted_item(c)]
     owner = repo.split("/")[0]
     try:
         closed_prs = [
@@ -77,16 +84,36 @@ def material(d):
         ]
     except Exception:
         closed_prs = []
+    if not closed_prs:
+        for c in reversed(trusted_comments):
+            m_pr = re.search(r"(?:PRs:\s*#|pull request #)(\d+)\b", c.get("body") or "")
+            if m_pr:
+                try:
+                    cand = gh_items(f"repos/{repo}/pulls/{m_pr.group(1)}")[0]
+                    if not cand.get("merged_at"):
+                        closed_prs = [cand]
+                        break
+                except Exception:
+                    pass
     closed_prs.sort(key=lambda p: p.get("closed_at") or p.get("updated_at") or "", reverse=True)
-    had_judge_or_cto = any(
-        (c.get("body") or "").strip().startswith(("<!-- judge-verdict", "<!-- cto-opinion -->"))
-        for c in comments
+    latest_judge_or_cto_ts = max(
+        [c.get("created_at") or "" for c in trusted_comments
+         if (c.get("body") or "").strip().startswith(("<!-- judge-verdict", "<!-- cto-opinion -->"))]
+        or [""]
     )
-    bounced = any("<!-- bounced-to-triage -->" in (c.get("body") or "") for c in comments)
+    latest_bounce_ts = max(
+        [c.get("created_at") or "" for c in trusted_comments
+         if "<!-- bounced-to-triage -->" in (c.get("body") or "")]
+        or [""]
+    )
+    latest_pr_close_ts = (closed_prs[0].get("closed_at") or "") if closed_prs else ""
+    latest_fail_ts = max(latest_bounce_ts, latest_pr_close_ts)
+    has_failed_pr = bool(closed_prs or latest_bounce_ts)
+    failed_after_judge_or_cto = bool(latest_judge_or_cto_ts and latest_fail_ts > latest_judge_or_cto_ts)
     fp_lines = [
         f"# Failed / Closed PRs for #{n}",
-        f"- Prior Judge or CTO comment on this issue: {'yes' if had_judge_or_cto else 'no'}",
-        f"- Bounced back to triage from a failed PR: {'yes' if bounced else 'no'}",
+        f"- Prior trusted Judge or CTO comment on this issue: {'yes (' + latest_judge_or_cto_ts[:19] + ')' if latest_judge_or_cto_ts else 'no'}",
+        f"- Failed PR / bounce AFTER prior Judge or CTO: {'yes' if failed_after_judge_or_cto else 'no'}",
         "",
     ]
     for p in closed_prs[:3]:
@@ -94,7 +121,7 @@ def material(d):
         sha = (p.get("head") or {}).get("sha", "")[:10]
         fp_lines.append(f"## Closed PR #{pnum} (head `{sha}`, closed {p.get('closed_at', '')[:19]}): {p.get('title', '')}")
         try:
-            revs = gh_items(f"repos/{repo}/pulls/{pnum}/reviews")
+            revs = [r for r in gh_items(f"repos/{repo}/pulls/{pnum}/reviews") if is_trusted_item(r)]
             for r in revs[-4:]:
                 rb = (r.get("body") or "").strip()
                 if rb:
@@ -107,7 +134,10 @@ def material(d):
     with open(f"{d}/failed-prs.md", "w") as f:
         f.write("\n".join(fp_lines) + "\n")
     with open(f"{d}/meta.json", "w") as f:
-        json.dump({"has_failed_pr": bool(closed_prs or bounced), "had_judge_or_cto": had_judge_or_cto}, f)
+        json.dump({
+            "has_failed_pr": has_failed_pr,
+            "failed_after_judge_or_cto": failed_after_judge_or_cto,
+        }, f)
     # In the order the issue cites them (the body first), not alphabetically, when there are many.
     paths = list(dict.fromkeys(p.rstrip(".,:;)`'\"").split(":")[0] for p in PATH_RE.findall(text)))[:60]
     shas = list(dict.fromkeys(SHA_RE.findall(text)))[:30]
@@ -182,7 +212,7 @@ def material(d):
         f.write("\n".join(rows) + "\n")
 
 
-def derive(a, unproven_cases, sha_on_main, ruled=False, has_failed_pr=False, had_judge_or_cto=False):
+def derive(a, unproven_cases, sha_on_main, ruled=False, has_failed_pr=False, failed_after_judge_or_cto=False):
     """The bucket from the answers: the first rule that fits (operator 11-23). "Done" closes only on
     hard evidence: every cited case passed (or none is cited) and the evidence names a commit that
     is on main; otherwise it counts as partly done."""
@@ -197,20 +227,20 @@ def derive(a, unproven_cases, sha_on_main, ruled=False, has_failed_pr=False, had
         return "close-completed", "the work is already on main"
     if not a["premise_valid"]:
         return "close-not-planned", "it cannot be worked as written"
-    if has_failed_pr and had_judge_or_cto:
+    if failed_after_judge_or_cto:
         return "park", "a PR failed after a prior Judge/CTO pass; escalating to needs:human"
-    fpr = a.get("failed_pr_route", "none")
+    # A ruled issue (`language:ruled`) is a language change the operator approved: the change itself
+    # routes nowhere; a question beyond the ruling is an operator question (11-25: #446 and #147, ruled
+    # epics at their closing audit, parked as "language" again).
+    if a["language_change"] and not ruled:
+        return "language", "it needs a Faber language change"
+    fpr = a.get("failed_pr_route", "none") if has_failed_pr else "none"
     if fpr == "judge":
         return "judge", "a failed PR had a review/scope dispute needing T0 Judge guidance"
     if fpr == "cto":
         return "cto", "a failed PR hit a technical/architectural blocker needing CTO ruling"
     if fpr == "park":
         return "park", "a failed PR needs a human decision (needs:human)"
-    # A ruled issue (`language:ruled`) is a language change the operator approved: the change itself
-    # routes nowhere; a question beyond the ruling is an operator question (11-25: #446 and #147, ruled
-    # epics at their closing audit, parked as "language" again).
-    if a["language_change"] and not ruled:
-        return "language", "it needs a Faber language change"
     if a["operator_question"].strip().lower() not in NON_ANSWERS or not a["ask_clear"]:
         return "park", "a decision only the operator can make comes first"
     if fpr == "plan":
@@ -259,7 +289,7 @@ def record(path):
     v, why = derive(
         a, unproven, on_main, os.environ.get("RULED") == "1",
         has_failed_pr=bool(meta.get("has_failed_pr")),
-        had_judge_or_cto=bool(meta.get("had_judge_or_cto")),
+        failed_after_judge_or_cto=bool(meta.get("failed_after_judge_or_cto")),
     )
     pre = sorted(set(a["prerequisites"]) - {int(os.environ["ISSUE"])})
     yn = lambda b: "yes" if b else "no"

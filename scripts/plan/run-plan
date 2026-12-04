@@ -35,7 +35,6 @@ run_planner() {  # $1 = prompt file, $2 = output file (resolves `plan` role from
 }
 
 python3 "$TOOLS/agent/issue-thread" "$REPO" "$ISSUE" > "$OUT/issue.md" || failed "could not read the issue."
-gh api "repos/$REPO/issues/$ISSUE" -q '.body // ""' > "$OUT/issue-body.md" || failed "could not read the issue body."
 
 RULING=$(python3 "$HERE/../agent/ruling" "$REPO" "$ISSUE" 2>"$OUT/ruling.err"); RC_RULING=$?
 [ $RC_RULING -gt 1 ] && failed "could not read the issue's labels: $(tail -c 300 "$OUT/ruling.err")"
@@ -83,6 +82,7 @@ EOF
 run_planner "$OUT/plan-prompt.md" "$OUT/plan.json" \
   || { tail -c 2000 "$OUT/plan.json.err"; failed "the planner exited non-zero."; }
 python3 "$HERE/plan-post" plan "$OUT/plan.json" > "$OUT/plan.md" || failed "the planner gave no valid plan."
+gh api "repos/$REPO/issues/$ISSUE" -q '.body // ""' > "$OUT/issue-body.md" || failed "could not read the issue body."
 python3 "$HERE/plan-post" update-body "$OUT/issue-body.md" "$OUT/plan.md" "$SHA" > "$OUT/new-body.md" \
   || failed "could not render updated issue body."
 
