@@ -1,0 +1,586 @@
+#!/usr/bin/env python3
+"""run-needs-gpu: event-driven hardware verification runner for needs:cuda and needs:metal.
+
+Invoked by org-needs-cuda.yml (on hub RTX 5070 `faber-cuda`) and org-needs-metal.yml (on Mac Studio
+`faber-metal-01..02`) using a repo-scoped, least-privilege `faber-romanus-agents` App token.
+
+Handles both:
+- Issues (`ITEM_KIND=issue`): checks out `origin/main` in a warm clone, runs read-only `pi` with
+  `FABER_REQUIRE_{CUDA,METAL}=1` and warm `CARGO_TARGET_DIR`, posts the hardware receipt, clears
+  `needs:{cuda,metal}`, and routes (`PASS — CLOSE`, `PASS — KEEP_OPEN`, `FAIL — ROUTE:READY`,
+  `FAIL — ROUTE:CTO`).
+- Pull Requests (`ITEM_KIND=pr`): verifies same-repo PR head (rejects forks), checks out exact PR
+  `headRefOid`, runs read-only `pi` with warm `CARGO_TARGET_DIR`, re-checks `headRefOid` staleness,
+  posts `<!-- hw-verify-{backend} sha:... -->` or `<!-- hw-verify-fail sha:... -->`, and clears
+  `needs:{cuda,metal}` (unless HEAD moved mid-run).
+
+Env: BACKEND (cuda|metal), REPO, ITEM_KIND (issue|pr), ITEM_NUMBER, GH_TOKEN, RUN_ID, RUN_URL,
+     optional ACTOR, EVENT_NAME, MODELS_TOML.
+"""
+from __future__ import annotations
+
+import base64
+import datetime
+import fcntl
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+from urllib.parse import quote
+
+BACKEND = os.environ["BACKEND"].strip().lower()
+REPO = os.environ["REPO"]
+ITEM_KIND = os.environ["ITEM_KIND"].strip().lower()
+ITEM_NUMBER = int(os.environ["ITEM_NUMBER"])
+ACTOR = os.environ.get("ACTOR", "")
+EVENT_NAME = os.environ.get("EVENT_NAME", "issues")
+RUN_ID = os.environ.get("RUN_ID", "0")
+RUN_URL = os.environ.get("RUN_URL", "")
+TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
+TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
+_PERM_CACHE: dict[str, bool] = {}
+
+GPU_BACKENDS = {
+    "cuda": {
+        "label": "needs:cuda",
+        "flow": "needs_cuda",
+        "require_env": "FABER_REQUIRE_CUDA",
+        "hw_desc": "NVIDIA RTX 5070 (sm_120, Linux x86_64)",
+        "hw_cmd": "nvidia-smi --query-gpu=name,driver_version,compute_cap --format=csv,noheader",
+        "models_toml": Path("/vivi/orch/models.toml"),
+        "token_log": Path("/vivi/cache/token-usage.jsonl"),
+        "default_target_dir": Path("/vivi/cache/verify-cuda-target"),
+        "work_repo": Path(f"/vivi/cache/verify-cuda-{os.environ.get('RUNNER_NAME') or 'hub'}/{REPO.replace('/', '_')}"),
+        "seed_repo": Path("/vivi/repos/github.com/faberlang/radix.git"),
+        "smoke_hint": (
+            "Run targeted tests for changed CUDA/KIR-PTX/device files plus fast CUDA smoke tests "
+            "(e.g. `cargo test --locked -p radix-device-cuda ...` or `cargo test --locked -p faber --features interpreter --lib cuda`). "
+            "Do NOT run the ~15-minute `radix-device-cuda` soak/stress binary in PR gating; keep per-command timeout <= 5 min."
+        ),
+    },
+    "metal": {
+        "label": "needs:metal",
+        "flow": "needs_metal",
+        "require_env": "FABER_REQUIRE_METAL",
+        "hw_desc": "Apple Silicon Metal GPU (macOS)",
+        "hw_cmd": "system_profiler SPDisplaysDataType | grep -E 'Chipset Model|Metal|Total Number'",
+        "models_toml": Path("/Volumes/Lanes/vivi/cache/models.toml"),
+        "token_log": Path("/Volumes/Lanes/vivi/cache/token-usage.jsonl"),
+        "default_target_dir": Path("/Volumes/Lanes/vivi/cache/verify-metal-target"),
+        "work_repo": Path(os.environ.get("LANE_REPO") or f"/Volumes/Lanes/vivi/verify-metal/{os.environ.get('RUNNER_NAME') or 'studio'}/{REPO.replace('/', '_')}"),
+        "seed_repo": Path("/Volumes/Lanes/vivi/trees/faber-agent-01/repos/faberlang/radix"),
+        "smoke_hint": (
+            "Run targeted tests for changed Metal/KIR-MSL/device files plus fast Metal smoke tests "
+            "(e.g. `cargo test --locked -p radix-device-metal ...` or `cargo test --locked -p faber --features interpreter --lib metal`). "
+            "Keep per-command timeout <= 5 min."
+        ),
+    },
+}
+
+
+def gh(*args: str, check: bool = True, timeout: int = 90) -> str:
+    proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        if check:
+            raise RuntimeError(f"gh {' '.join(args[:4])}: {(proc.stderr or proc.stdout).strip()[:300]}")
+        return ""
+    return proc.stdout
+
+
+def gh_json(*args: str, check: bool = True):
+    out = gh(*args, check=check)
+    if not out.strip():
+        return None
+    return json.loads(out)
+
+
+def has_write_access(login: str) -> bool:
+    if not login:
+        return False
+    if login in TRUSTED_BOTS:
+        return True
+    if login not in _PERM_CACHE:
+        resp = gh_json("api", f"repos/{REPO}/collaborators/{quote(login, safe='')}/permission", check=False) or {}
+        _PERM_CACHE[login] = resp.get("permission", "") in ("admin", "maintain", "write")
+    return _PERM_CACHE[login]
+
+
+def is_trusted(item: dict) -> bool:
+    if item.get("author_association") in TRUSTED_ASSOC:
+        return True
+    login = (item.get("user") or {}).get("login") or ""
+    return has_write_access(login)
+
+
+def delete_label(lb: str) -> None:
+    proc = subprocess.run(
+        ["gh", "api", "-X", "DELETE", f"repos/{REPO}/issues/{ITEM_NUMBER}/labels/{quote(lb, safe='')}"],
+        capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout).strip()
+        if "404" in err or "Not Found" in err:
+            return
+        raise RuntimeError(f"DELETE label {lb}: {err[:300]}")
+
+
+def add_labels(names: list[str], existing: set[str]) -> None:
+    to_add = [lb for lb in names if lb not in existing]
+    if not to_add:
+        return
+    cmd = ["api", f"repos/{REPO}/issues/{ITEM_NUMBER}/labels"]
+    for lb in to_add:
+        cmd.extend(["-f", f"labels[]={lb}"])
+    gh(*cmd)
+
+
+def trigger_label(lb: str, existing: set[str]) -> None:
+    if lb in existing:
+        delete_label(lb)
+    for attempt in (1, 2):
+        try:
+            gh("api", f"repos/{REPO}/issues/{ITEM_NUMBER}/labels", "-f", f"labels[]={lb}")
+            return
+        except RuntimeError:
+            if attempt == 2:
+                raise
+
+
+def resolve_fast_models(cfg: dict) -> list[tuple[str, str, int]]:
+    providers = cfg.get("providers") or {}
+    out: list[tuple[str, str, int]] = []
+    for m in sorted(
+        (m for m in (cfg.get("models") or []) if m.get("tier") == "t2" and m.get("enabled", True)),
+        key=lambda m: m.get("order", 99),
+    ):
+        prov = str(m.get("provider", "")).strip()
+        if prov and not providers.get(prov, {}).get("enabled", True):
+            continue
+        route = str(m.get("route") or prov).strip()
+        out.append((f"{route}/{m['model']}", str(m.get("reasoning", "")), max(12, int(m.get("budget_min", 15)))))
+    return out or [("codex/gpt-6.1-terra", "low", 15), ("zai/glm-5.3-flash", "max", 20)]
+
+
+def record_tokens(token_log: Path, role: str, model: str, thinking: str, events: list[dict]) -> None:
+    usage = {"input": 0, "output": 0, "cache_read": 0, "cost_usd": 0.0}
+    for ev in events:
+        if ev.get("type") == "message_end":
+            msg = ev.get("message") or {}
+            u = msg.get("usage") or {}
+            c = u.get("cost") or {}
+            usage["input"] += int(u.get("input") or 0)
+            usage["output"] += int(u.get("output") or 0)
+            usage["cache_read"] += int(u.get("cacheRead") or 0)
+            usage["cost_usd"] += float(c.get("total") or 0.0)
+    prov, mod = (model.split("/", 1) + [""])[:2]
+    row = {
+        "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "host": socket.gethostname().split(".")[0],
+        "kind": "role",
+        "role": role,
+        "provider": prov,
+        "model": mod,
+        "thinking": thinking,
+        "issue": f"{ITEM_KIND}#{ITEM_NUMBER}",
+        **usage,
+    }
+    try:
+        token_log.parent.mkdir(parents=True, exist_ok=True)
+        with open(token_log, "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+            f.flush()
+    except OSError:
+        pass
+
+
+def git_auth_env() -> dict[str, str]:
+    tok = os.environ["GH_TOKEN"]
+    auth = base64.b64encode(f"x-access-token:{tok}".encode()).decode()
+    env = dict(os.environ)
+    env.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+        "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {auth}",
+    })
+    return env
+
+
+def prepare_checkout(spec: dict, sha: str | None) -> tuple[Path, str | None]:
+    work_repo: Path = spec["work_repo"]
+    seed_repo: Path = spec["seed_repo"]
+    work_repo.parent.mkdir(parents=True, exist_ok=True)
+    env = git_auth_env()
+    https_url = f"https://github.com/{REPO}.git"
+
+    valid_repo = (
+        (work_repo / ".git" / "HEAD").is_file()
+        and subprocess.run(["git", "-C", str(work_repo), "rev-parse", "--git-dir"], capture_output=True).returncode == 0
+    )
+    if not valid_repo:
+        if work_repo.exists():
+            shutil.rmtree(work_repo, ignore_errors=True)
+        if seed_repo.exists() and REPO == "faberlang/radix":
+            subprocess.run(["git", "clone", "-q", str(seed_repo), str(work_repo)], check=True, env=env, timeout=240)
+        else:
+            subprocess.run(["git", "clone", "-q", https_url, str(work_repo)], check=True, env=env, timeout=300)
+
+    # Clear any stale lock files (including nested refs/*.lock) left by cancelled jobs.
+    for lock in (work_repo / ".git").rglob("*.lock"):
+        lock.unlink(missing_ok=True)
+    subprocess.run(["git", "-C", str(work_repo), "config", "core.hooksPath", "/dev/null"], check=False, env=env)
+    subprocess.run(["git", "-C", str(work_repo), "remote", "set-url", "origin", https_url], check=True, env=env)
+
+    if ITEM_KIND == "pr":
+        refspec = f"+refs/pull/{ITEM_NUMBER}/head:refs/remotes/origin/pr-{ITEM_NUMBER}"
+    else:
+        refspec = "+refs/heads/main:refs/remotes/origin/main"
+    subprocess.run(["git", "-C", str(work_repo), "fetch", "-q", "origin", refspec], check=True, env=env, timeout=180)
+    if ITEM_KIND == "pr" and sha:
+        has_sha = subprocess.run(
+            ["git", "-C", str(work_repo), "cat-file", "-e", f"{sha}^{{commit}}"],
+            capture_output=True,
+        ).returncode == 0
+        if not has_sha:
+            print(f"PR #{ITEM_NUMBER} head {sha[:12]} superseded (force-pushed); exiting cleanly")
+            return work_repo, None
+        target_rev = sha
+    else:
+        target_rev = "refs/remotes/origin/main"
+    subprocess.run(["git", "-C", str(work_repo), "checkout", "-q", "--force", target_rev], check=True, env=env, timeout=90)
+    subprocess.run(["git", "-C", str(work_repo), "clean", "-fdx", "-q"], check=True, env=env, timeout=90)
+    resolved_sha = subprocess.check_output(["git", "-C", str(work_repo), "rev-parse", "HEAD"], text=True).strip()
+    return work_repo, resolved_sha
+
+
+def build_prompt(spec: dict, ctx: dict, comments: list[dict], files: list[str], sha: str, work_dir: Path) -> str:
+    title = ctx.get("title") or ""
+    body = (ctx.get("body") or "")[:6000]
+    comments_txt = "\n\n---\n\n".join(
+        f"**{(c.get('user') or {}).get('login', '?')} ({c.get('created_at', '')})**:\n{(c.get('body') or '')[:1500]}"
+        for c in comments[-10:]
+    ) or "(none)"
+
+    if ITEM_KIND == "pr":
+        head_ref = (ctx.get("head") or {}).get("ref") or ""
+        target_desc = f"PR #{ITEM_NUMBER} (`{head_ref}` @ `{sha}`): **{title}**"
+        changed_sec = "# Changed Files\n" + ("\n".join(f"- `{p}`" for p in files[:60]) or "(none)")
+        what_to_run = (
+            f"Run the new/modified GPU tests in the PR diff plus fast {BACKEND.upper()} hardware smoke tests.\n"
+            f"{spec['smoke_hint']}"
+        )
+        verdict_spec = (
+            "End with **## Hardware Verdict** containing EXACTLY one of:\n"
+            "- `**VERDICT: PASS**`\n"
+            "- `**VERDICT: FAIL**`"
+        )
+    else:
+        target_desc = f"Issue #{ITEM_NUMBER} (tested on `main` @ `{sha}`): **{title}**"
+        changed_sec = ""
+        what_to_run = (
+            "Extract and run the exact test command(s) / script(s) requested by the issue and its comments "
+            f"(keeping `{spec['require_env']}=1`). If the issue names specific tests/filters, run those exact ones."
+        )
+        verdict_spec = (
+            "End with **## Hardware Verdict** containing EXACTLY one of:\n"
+            "- `**VERDICT: PASS — CLOSE**` (if all requested hardware verification succeeded and this is purely a receipt/verification issue)\n"
+            "- `**VERDICT: PASS — KEEP_OPEN**` (if verification succeeded but non-receipt implementation work or another explicit blocker remains)\n"
+            "- `**VERDICT: FAIL — ROUTE:READY**` (if a concrete bug/compile error failed and is ready for an agent fix)\n"
+            "- `**VERDICT: FAIL — ROUTE:CTO**` (if design/triage judgment is needed before fixing)"
+        )
+
+    return f"""You are the **Hardware Verification Runner (`needs:{BACKEND}`)** on **{spec['hw_desc']}**.
+Target: {target_desc}
+
+# Environment
+- Working directory: `{work_dir}` (clean read-only checkout at `{sha}`).
+- `{spec['require_env']}=1` is ALREADY exported (and always pass `{spec['require_env']}=1` explicitly on cargo/test commands).
+- **Warm target dir:** NEVER set or override `CARGO_TARGET_DIR` and NEVER pass `--target-dir` (always reuse the pre-exported warm `CARGO_TARGET_DIR`).
+- **Strictly read-only:** NEVER edit files, commit, push, or run `gh`.
+
+# Mandatory Verification Rules
+1. **Capture Hardware & Driver:** Run `{spec['hw_cmd']}` and record the exact output.
+2. **What to run:** {what_to_run}
+3. **Anti-skip enforcement:** A `PASS` requires `> 0 passed; 0 failed; 0 ignored` (unless the issue explicitly specifies a known `--skip`). NEVER treat `0 passed`, `0 tests`, or skipped GPU tests as `PASS`.
+4. **Timeout discipline:** Keep individual test commands under ~5 minutes (`timeout 300 ...` if needed).
+5. **Required Receipt Format:**
+   - **Verdict:** `PASS` or `FAIL`
+   - **Commit SHA:** `{sha}`
+   - **Hardware & Driver:** exact output from step 1
+   - **Commands Executed:** exact commands run
+   - **Test Results:** verbatim `test result:` summary line(s) (and exact failing test / compiler error on `FAIL`)
+   - **Diagnosis (on FAIL):** concise root-cause note
+   - {verdict_spec}
+
+{changed_sec}
+
+# Description
+{body}
+
+# Comments (latest 10)
+{comments_txt[:12000]}
+"""
+
+
+def parse_verdict(opinion: str) -> tuple[str, str]:
+    tail = opinion[-1200:]
+    has_pass = bool(re.search(r"VERDICT\s*:?\s*[*`]*\s*PASS\b", tail, re.I))
+    has_fail = bool(re.search(r"VERDICT\s*:?\s*[*`]*\s*FAIL\b", tail, re.I))
+    if ITEM_KIND == "pr":
+        if has_pass and not has_fail:
+            return "PASS", ""
+        return "FAIL", ""
+    if has_pass and not has_fail and re.search(r"PASS\s*[—–-]+\s*KEEP_OPEN", tail, re.I):
+        return "PASS", "KEEP_OPEN"
+    if has_pass and not has_fail:
+        return "PASS", "CLOSE"
+    if re.search(r"ROUTE\s*:\s*CTO", tail, re.I):
+        return "FAIL", "CTO"
+    return "FAIL", "READY"
+
+
+def find_pi() -> str:
+    found = shutil.which("pi")
+    if found:
+        return found
+    for cand in (
+        "/opt/homebrew/bin/pi",
+        "/home/ianzepp/.local/share/mise/installs/pi/latest/pi/pi",
+    ):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    raise RuntimeError("pi binary not found in PATH or known locations")
+
+
+def run_pi(cfg: dict, spec: dict, work_repo: Path, prompt: str) -> tuple[str, str, str]:
+    pi_bin = find_pi()
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR") or spec["default_target_dir"])
+    if BACKEND == "metal":
+        # Dedicated per-studio Metal target dir so faber-metal-01/02 keep warm GPU builds.
+        target_dir = spec["default_target_dir"]
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    path_parts = [os.environ.get("PATH", "")]
+    for extra in ("/opt/homebrew/bin", f"{Path.home()}/.cargo/bin", "/vivi/tools/cargo/bin", "/usr/local/cuda/bin"):
+        if os.path.isdir(extra) and extra not in path_parts[0].split(":"):
+            path_parts.insert(0, extra)
+
+    scrub = {
+        "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "DISPATCH_TOKEN",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+        "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+        "GITHUB_WORKSPACE", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE",
+    }
+    env = {k: v for k, v in os.environ.items() if k not in scrub}
+    with tempfile.TemporaryDirectory(prefix=f"needs-{BACKEND}-{ITEM_NUMBER}-", dir=os.environ.get("RUNNER_TEMP") or None) as td:
+        empty_gh_cfg = Path(td) / "no-gh-config"
+        empty_gh_cfg.mkdir(exist_ok=True)
+        env.update({
+            "PATH": ":".join(p for p in path_parts if p),
+            "CARGO_TARGET_DIR": str(target_dir),
+            "GH_CONFIG_DIR": str(empty_gh_cfg),
+            spec["require_env"]: "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        })
+
+        last_err = "no fast models configured"
+        prompt_path = Path(td) / "prompt.md"
+        prompt_path.write_text(prompt)
+        for model, thinking, budget_min in resolve_fast_models(cfg):
+            print(f"needs-{BACKEND}: invoking {model} (thinking={thinking}, budget={budget_min}m) for {ITEM_KIND}#{ITEM_NUMBER}", flush=True)
+            cmd = [
+                pi_bin, "--mode", "json", "--no-session", "-p",
+                "--model", model,
+                "--tools", "read,grep,find,ls,bash",
+                f"@{prompt_path}",
+            ]
+            if thinking:
+                cmd.extend(["--thinking", thinking])
+            try:
+                proc = subprocess.run(cmd, cwd=work_repo, env=env, capture_output=True, text=True, timeout=budget_min * 60)
+            except subprocess.TimeoutExpired:
+                last_err = f"{model} timed out after {budget_min}m"
+                print(f"needs-{BACKEND}: {last_err}", file=sys.stderr)
+                continue
+            events = []
+            final_text = ""
+            stop_reason = ""
+            err_msg = ""
+            for ln in (proc.stdout or "").splitlines():
+                try:
+                    ev = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                events.append(ev)
+                if ev.get("type") == "message_end":
+                    msg = ev.get("message") or {}
+                    if msg.get("role") == "assistant":
+                        stop_reason = str(msg.get("stopReason") or "")
+                        err_msg = str(msg.get("errorMessage") or "")
+                        parts = [c.get("text", "") for c in (msg.get("content") or []) if isinstance(c, dict) and c.get("type") == "text"]
+                        final_text = "\n".join(parts).strip()
+            record_tokens(spec["token_log"], f"needs-{BACKEND}", model, thinking, events)
+            has_verdict = bool(re.search(r"VERDICT\s*:?\s*[*`]*\s*(?:PASS|FAIL)\b", final_text[-1200:], re.I))
+            if proc.returncode == 0 and final_text and stop_reason not in ("error", "aborted") and not err_msg and has_verdict:
+                return final_text, model, thinking
+            last_err = f"{model} rc={proc.returncode} stop={stop_reason or '?'} err={err_msg[:120] or (proc.stderr or proc.stdout or '')[-200:]}"
+            print(f"needs-{BACKEND}: fallback ({last_err})", file=sys.stderr)
+    raise RuntimeError(f"all models failed: {last_err}")
+
+
+def main() -> int:
+    if BACKEND not in GPU_BACKENDS:
+        raise RuntimeError(f"unsupported BACKEND={BACKEND!r}")
+    if ITEM_KIND not in ("issue", "pr"):
+        raise RuntimeError(f"unsupported ITEM_KIND={ITEM_KIND!r}")
+    spec = GPU_BACKENDS[BACKEND]
+    label = spec["label"]
+    models_toml = Path(os.environ.get("MODELS_TOML") or spec["models_toml"])
+    cfg = tomllib.loads(models_toml.read_text()) if models_toml.exists() else {}
+    if not cfg.get("flows", {}).get(spec["flow"], True):
+        print(f"{spec['flow']} flow is paused in models.toml; skipping")
+        return 0
+
+    repo_info = gh_json("api", f"repos/{REPO}") or {}
+    is_public = not bool(repo_info.get("private", False))
+    if is_public and not has_write_access(ACTOR):
+        print(f"skipping {REPO}#{ITEM_NUMBER}: triggering actor {ACTOR!r} lacks write access on public repo")
+        return 0
+
+    files: list[str] = []
+    expected_sha: str | None = None
+    if ITEM_KIND == "pr":
+        ctx = gh_json("api", f"repos/{REPO}/pulls/{ITEM_NUMBER}")
+        if ctx.get("state") != "open":
+            print(f"skipping PR #{ITEM_NUMBER}: state is {ctx.get('state')}")
+            return 0
+        head_repo = ((ctx.get("head") or {}).get("repo") or {}).get("full_name") or ""
+        if head_repo != REPO:
+            print(f"skipping PR #{ITEM_NUMBER}: fork PR ({head_repo!r}) refused on self-hosted GPU runner")
+            return 0
+        if is_public and not is_trusted(ctx):
+            print(f"skipping PR #{ITEM_NUMBER}: untrusted PR author on public repo")
+            return 0
+        existing = {lb["name"] for lb in (ctx.get("labels") or [])}
+        if EVENT_NAME != "workflow_dispatch" and label not in existing:
+            print(f"skipping PR #{ITEM_NUMBER}: {label} not present")
+            return 0
+        expected_sha = (ctx.get("head") or {}).get("sha") or ""
+        f_pages = gh_json("api", "--paginate", "--slurp", f"repos/{REPO}/pulls/{ITEM_NUMBER}/files?per_page=100", check=False) or []
+        files = [f.get("filename", "") for pg in f_pages for f in (pg if isinstance(pg, list) else [pg]) if f.get("filename")]
+    else:
+        ctx = gh_json("api", f"repos/{REPO}/issues/{ITEM_NUMBER}")
+        if "pull_request" in ctx:
+            print(f"skipping #{ITEM_NUMBER}: pull request passed to issue flow")
+            return 0
+        if ctx.get("state") != "open":
+            print(f"skipping issue #{ITEM_NUMBER}: state is {ctx.get('state')}")
+            return 0
+        existing = {lb["name"] for lb in (ctx.get("labels") or [])}
+        if EVENT_NAME != "workflow_dispatch" and label not in existing:
+            print(f"skipping issue #{ITEM_NUMBER}: {label} already cleared")
+            return 0
+        if is_public and not is_trusted(ctx):
+            print(f"skipping issue #{ITEM_NUMBER}: untrusted issue author on public repo")
+            delete_label(label)
+            return 0
+
+    c_pages = gh_json("api", "--paginate", "--slurp", f"repos/{REPO}/issues/{ITEM_NUMBER}/comments?per_page=100", check=False) or []
+    comments = [c for pg in c_pages for c in (pg if isinstance(pg, list) else [pg])]
+    if is_public:
+        comments = [c for c in comments if is_trusted(c)]
+
+    if BACKEND == "cuda":
+        r_llama = subprocess.run(["systemctl", "is-active", "llama-server"], capture_output=True, text=True)
+        if r_llama.returncode == 0 and r_llama.stdout.strip() == "active":
+            print("WARNING: llama-server is active on hub; CUDA VRAM/compute contention possible")
+
+    work_repo, sha = prepare_checkout(spec, expected_sha)
+    if sha is None:
+        return 0
+    prompt = build_prompt(spec, ctx, comments, files, sha, work_repo)
+    opinion, model, thinking = run_pi(cfg, spec, work_repo, prompt)
+    verdict, action = parse_verdict(opinion)
+
+    host = socket.gethostname().split(".")[0]
+    if len(opinion) > 60000:
+        opinion = opinion[:59800] + f"\n\n[...truncated]\n**VERDICT: {verdict}**"
+
+    if ITEM_KIND == "pr":
+        fresh_pr = gh_json("api", f"repos/{REPO}/pulls/{ITEM_NUMBER}")
+        if fresh_pr.get("state") != "open":
+            print(f"skipping post-verify mutation on PR #{ITEM_NUMBER}: PR is now {fresh_pr.get('state')}")
+            return 0
+        fresh_labels = {lb["name"] for lb in (fresh_pr.get("labels") or [])}
+        if EVENT_NAME != "workflow_dispatch" and label not in fresh_labels:
+            print(f"skipping post-verify mutation on PR #{ITEM_NUMBER}: {label} was removed while running")
+            return 0
+        current_sha = (fresh_pr.get("head") or {}).get("sha") or ""
+        stale = bool(current_sha and current_sha != sha)
+        marker = f"<!-- hw-verify-{BACKEND} sha:{sha[:12]} -->" if verdict == "PASS" else f"<!-- hw-verify-fail sha:{sha[:12]} -->"
+        stale_note = f"\n\n> **Note:** PR `HEAD` advanced to `{current_sha[:12]}` mid-run; leaving `{label}` armed for the new commit." if stale else ""
+        body = f"{marker}\n_Hardware Verify (`{BACKEND}` on `{host}` · `{model}` `{thinking}` · [run]({RUN_URL})) · commit `{sha[:12]}`_\n\n{opinion}{stale_note}\n"
+        gh("api", f"repos/{REPO}/issues/{ITEM_NUMBER}/comments", "-f", f"body={body}")
+        if not stale:
+            delete_label(label)
+            # Re-verify HEAD after deleting label so a concurrent push never escapes verification.
+            after_pr = gh_json("api", f"repos/{REPO}/pulls/{ITEM_NUMBER}", check=False) or {}
+            after_sha = (after_pr.get("head") or {}).get("sha") or ""
+            if after_pr.get("state") == "open" and after_sha and after_sha != sha:
+                gh("api", f"repos/{REPO}/issues/{ITEM_NUMBER}/labels", "-f", f"labels[]={label}")
+                print(f"needs-{BACKEND}: PR #{ITEM_NUMBER} HEAD advanced to {after_sha[:12]} during clear; re-armed {label}")
+        print(f"needs-{BACKEND}: PR #{ITEM_NUMBER} verdict={verdict} stale={stale}")
+    else:
+        fresh_iss = gh_json("api", f"repos/{REPO}/issues/{ITEM_NUMBER}")
+        if fresh_iss.get("state") != "open":
+            print(f"skipping post-verify mutation on issue #{ITEM_NUMBER}: issue is now {fresh_iss.get('state')}")
+            return 0
+        fresh_labels = {lb["name"] for lb in (fresh_iss.get("labels") or [])}
+        if EVENT_NAME != "workflow_dispatch" and label not in fresh_labels:
+            print(f"skipping post-verify mutation on issue #{ITEM_NUMBER}: {label} was removed while running")
+            return 0
+        marker = f"<!-- hw-verify-{BACKEND} sha:{sha[:12]} -->" if verdict == "PASS" else f"<!-- hw-verify-fail sha:{sha[:12]} -->"
+        body = f"{marker}\n_Hardware Verify (`{BACKEND}` on `{host}` · `{model}` `{thinking}` · [run]({RUN_URL})) · commit `{sha[:12]}`_\n\n{opinion}\n"
+        gh("api", f"repos/{REPO}/issues/{ITEM_NUMBER}/comments", "-f", f"body={body}")
+        delete_label(label)
+        fresh_labels.discard(label)
+        if verdict == "PASS":
+            other_needs = [lb for lb in fresh_labels if lb.startswith("needs:")]
+            active_flow = fresh_labels & {"status:ready", "status:pick", "status:claimed", "status:triage", "status:plan", "status:parked"}
+            unruled_lang = ("language" in fresh_labels and "language:ruled" not in fresh_labels)
+            if action == "CLOSE" and not other_needs and not active_flow and not unruled_lang and not fresh_iss.get("assignees"):
+                gh("api", "-X", "PATCH", f"repos/{REPO}/issues/{ITEM_NUMBER}", "-f", "state=closed", "-f", "state_reason=completed")
+                print(f"needs-{BACKEND}: issue #{ITEM_NUMBER} PASS -> closed")
+            else:
+                print(f"needs-{BACKEND}: issue #{ITEM_NUMBER} PASS (kept open: action={action}, other_needs={other_needs}, active_flow={sorted(active_flow)})")
+        else:
+            target_lbl = "needs:cto" if action == "CTO" else "status:ready"
+            if target_lbl == "status:ready" and "language" in fresh_labels and "language:ruled" not in fresh_labels:
+                add_labels(["status:parked", "needs:human"], fresh_labels)
+                if "status:auto" in fresh_labels:
+                    delete_label("status:auto")
+                print(f"needs-{BACKEND}: issue #{ITEM_NUMBER} FAIL + unruled language -> parked")
+            else:
+                for drop_lbl in ("status:parked", "needs:human", "needs-human"):
+                    if drop_lbl in fresh_labels:
+                        delete_label(drop_lbl)
+                        fresh_labels.discard(drop_lbl)
+                trigger_label(target_lbl, fresh_labels)
+                print(f"needs-{BACKEND}: issue #{ITEM_NUMBER} FAIL -> {target_lbl}")
+
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as sf:
+            sf.write(f"**Needs {BACKEND.upper()} {ITEM_KIND} #{ITEM_NUMBER}:** `{verdict}` ({action or 'pr'})\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

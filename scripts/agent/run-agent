@@ -298,6 +298,7 @@ legacy = {
     "deepseek-flash": ("deepseek",         "deepseek",         "deepseek-flash",      "high",  30),
     "glm-5.3":        ("zai",              "zai",              "glm-5.3",             "high",  45),
     "glm-5.3-flash":  ("zai",              "zai",              "glm-5.3-flash",       "max",   30),
+    "terra":          ("codex",            "codex",            "gpt-6.1-terra",       "medium", 30),
     "luna":           ("codex",            "codex",            "gpt-6-luna",          "xhigh", 30),
     "luna-go":        ("opencode-go",      "opencode-go-luna", "gpt-6-luna",          "xhigh", 30),
 }
@@ -306,6 +307,7 @@ legacy_tiers = {
     "deepseek-flash": "t2",
     "glm-5.3": "t1",
     "glm-5.3-flash": "t2",
+    "terra": "t1",
     "luna": "t2",
     "luna-go": "t2",
 }

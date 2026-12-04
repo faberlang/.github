@@ -290,13 +290,14 @@ def main() -> int:
         return 0
 
     concrete = explicit_concrete_agent(existing)
-    tier = CONCRETE_TIER[concrete] if concrete else issue_tier(existing)
+    explicit_tier = next((t for t in ("t0", "t1", "t2") if f"agent:{t}" in existing), None)
+    tier = CONCRETE_TIER[concrete] if concrete else (explicit_tier or issue_tier(existing))
     if not flows.get(tier, True):
         print(f"{tier} flow is paused in models.toml; releasing status:claimed")
         delete_label(LABEL)
         return 0
-    # Honor the concrete agent:* label stamped by status-pick (matching run-name for accurate slot accounting).
-    agent_arg = concrete if concrete else select_agent_arg(cfg, tier, prov_busy, tm_busy)
+    # Honor the concrete agent:* or explicit agent:t* label stamped by status-pick so run-name matches actual provider.
+    agent_arg = concrete if concrete else (explicit_tier if explicit_tier else select_agent_arg(cfg, tier, prov_busy, tm_busy))
     print(f"status-claimed: starting round 1 for {REPO}#{ISSUE} (tier={tier}, agent={agent_arg}, script={AGENT_SCRIPT})")
 
     # Copy run-agent aside before execution so branch checkouts inside run-agent never mutate it.
