@@ -41,14 +41,14 @@ LABEL = "needs:ceo"
 REPORT_LABEL = "ceo-report"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
-PROTECTED_LABELS = {"needs:ceo", "ceo-report"}
+PROTECTED_LABELS = {"needs:ceo", "ceo-report", "needs:release", "release"}
 FORBIDDEN_REMOVE_LABELS = {"language", "needs:human", "needs-human"} | PROTECTED_LABELS
 TRIGGER_LABELS = {"status:triage", "status:plan", "needs:judge", "needs:cto", "status:pick"}
 HW_GATE_LABELS = {"needs:cuda", "needs:metal"}
 PICK_EXCLUDED = {
     "status:parked", "status:plan", "status:plan-review", "status:triage",
     "status:claimed", "status:releasing", "status:bundled", "epic", "other-repo",
-    "needs:human", "needs-human", "needs:judge", "needs:cto", "needs:ceo", "ceo-report",
+    "needs:human", "needs-human", "needs:judge", "needs:cto", "needs:ceo", "ceo-report", "needs:release", "release",
 }
 
 # Watermarks & per-cycle blast-radius caps
@@ -598,7 +598,7 @@ def collect_repo_state(ceo_issue: dict, is_public: bool, flows: dict) -> dict:
             and "status:pick" not in lbls
             and not assignees
             and blocked_cnt == 0
-            and not (lbls & {"epic", "status:parked", "status:triage", "status:plan", "status:bundled", "needs:human", "needs:judge", "needs:cto", "other-repo", "status:releasing"})
+            and not (lbls & {"epic", "status:parked", "status:triage", "status:plan", "status:bundled", "needs:human", "needs:judge", "needs:cto", "other-repo", "status:releasing", "needs:release", "release"})
             and not has_peer_label(lbls)
             and not is_unruled_language(lbls)
             and not (sub_tot > 0 and sub_done < sub_tot)
@@ -608,7 +608,7 @@ def collect_repo_state(ceo_issue: dict, is_public: bool, flows: dict) -> dict:
         if (
             "needs:human" not in lbls
             and not is_unruled_language(lbls)
-            and not (lbls & {"status:pick", "status:ready", "status:triage", "status:plan", "needs:judge", "needs:cto", "other-repo", "status:releasing", "status:bundled"})
+            and not (lbls & {"status:pick", "status:ready", "status:triage", "status:plan", "needs:judge", "needs:cto", "other-repo", "status:releasing", "status:bundled", "needs:release", "release"})
             and not has_peer_label(lbls)
             and not (sub_tot > 0 and sub_done < sub_tot)
             and not ("epic" in lbls and sub_tot == 0)
@@ -922,7 +922,7 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
             if it is not None:
                 if it.get("assignees"):
                     return "cannot promote assigned issue to status:pick"
-                if (after & {"epic", "other-repo", "status:releasing", "status:bundled"}) or has_peer_label(after):
+                if (after & {"epic", "other-repo", "status:releasing", "status:bundled", "needs:release", "release"}) or has_peer_label(after):
                     return "issue carries non-workable label for status:pick"
                 if has_open_sub_issues(it):
                     return "cannot promote parent issue with open sub-issues to status:pick"
