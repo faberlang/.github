@@ -24,6 +24,7 @@ import signal
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 
 VERDICTS = ("ready", "plan", "judge", "cto", "close-completed", "close-not-planned", "language", "park")
 # The Build faber lane's lean binary on this studio (built from main every 30 min, alternating studios;
@@ -59,7 +60,39 @@ def git(*args):
 def material(d):
     repo, n = os.environ["REPO"], int(os.environ["ISSUE"])
     os.makedirs(d, exist_ok=True)
+    repo_info = gh_items(f"repos/{repo}")[0]
+    is_public = not bool(repo_info.get("private", False))
+    trusted_assoc = {"OWNER", "MEMBER", "COLLABORATOR"}
+    trusted_bots = {"github-actions[bot]", "faber-romanus-agents[bot]"}
+    perm_cache = {}
+    def has_write_access(login):
+        if not login:
+            return False
+        if login in trusted_bots:
+            return True
+        if login not in perm_cache:
+            r = subprocess.run(
+                ["gh", "api", f"repos/{repo}/collaborators/{quote(login, safe='')}/permission", "-q", ".permission"],
+                capture_output=True, text=True,
+            )
+            perm_cache[login] = (r.stdout.strip() in ("admin", "maintain", "write")) if r.returncode == 0 else False
+        return perm_cache[login]
+    def is_trusted_item(item):
+        if item.get("author_association") in trusted_assoc:
+            return True
+        login = (item.get("user") or {}).get("login") or ""
+        return has_write_access(login)
+    def is_safe_failed_pr(cand):
+        if not isinstance(cand, dict) or cand.get("state") != "closed" or cand.get("merged_at"):
+            return False
+        if is_public:
+            head_repo = ((cand.get("head") or {}).get("repo") or {}).get("full_name") or ""
+            if head_repo != repo or not is_trusted_item(cand):
+                return False
+        return True
     issues = [i for i in gh_items(f"repos/{repo}/issues?state=open&per_page=100") if "pull_request" not in i]
+    if is_public:
+        issues = [i for i in issues if is_trusted_item(i)]
     with open(f"{d}/open-issues.md", "w") as f:
         for i in sorted(issues, key=lambda i: i["number"]):
             if i["number"] == n:
@@ -68,19 +101,14 @@ def material(d):
             f.write(f"## #{i['number']} {i['title']}\nlabels: {labels}; created {i['created_at'][:10]}\n\n{(i.get('body') or '')[:2500]}\n\n")
     me = gh_items(f"repos/{repo}/issues/{n}")[0]
     comments = gh_items(f"repos/{repo}/issues/{n}/comments")
-    text = (me.get("body") or "") + "\n" + "\n".join((c.get("body") or "") for c in comments)
-    trusted_assoc = {"OWNER", "MEMBER", "COLLABORATOR"}
-    trusted_bots = {"github-actions[bot]", "faber-romanus-agents[bot]"}
-    def is_trusted_item(item):
-        if item.get("author_association") in trusted_assoc:
-            return True
-        return ((item.get("user") or {}).get("login") or "") in trusted_bots
     trusted_comments = [c for c in comments if is_trusted_item(c)]
+    text_comments = trusted_comments if is_public else comments
+    text = (me.get("body") or "") + "\n" + "\n".join((c.get("body") or "") for c in text_comments)
     owner = repo.split("/")[0]
     try:
         closed_prs = [
             p for p in gh_items(f"repos/{repo}/pulls?state=closed&head={owner}:agent/issue-{n}&per_page=10")
-            if not p.get("merged_at")
+            if is_safe_failed_pr(p)
         ]
     except Exception:
         closed_prs = []
@@ -90,7 +118,7 @@ def material(d):
             if m_pr:
                 try:
                     cand = gh_items(f"repos/{repo}/pulls/{m_pr.group(1)}")[0]
-                    if not cand.get("merged_at"):
+                    if is_safe_failed_pr(cand):
                         closed_prs = [cand]
                         break
                 except Exception:
@@ -104,7 +132,7 @@ def material(d):
     )
     latest_bounce_ts = max(
         [c.get("created_at") or "" for c in trusted_comments
-         if "<!-- bounced-to-triage -->" in (c.get("body") or "")]
+         if (c.get("body") or "").strip().startswith("<!-- bounced-to-triage -->")]
         or [""]
     )
     latest_pr_close_ts = (closed_prs[0].get("closed_at") or "") if closed_prs else ""
@@ -325,6 +353,16 @@ def record(path):
     if (a.get("refs") or "").strip():
         lines += ["", f"**Refs:** {a['refs'].strip()}"]
     print("\n".join(lines))
+    record_meta = os.environ.get("RECORD_META_FILE")
+    if record_meta:
+        with open(record_meta, "w") as mf:
+            json.dump({
+                "verdict": v,
+                "blocked_by": pre,
+                "p0": bool(a.get("p0")),
+                "failed_after_judge_or_cto": bool(meta.get("failed_after_judge_or_cto")),
+                "scope_note": (a.get("scope_note") or "").strip(),
+            }, mf)
     with open(os.environ["VERDICT_FILE"], "w") as fh:
         fh.write(v)
 
