@@ -88,10 +88,10 @@ answer terse (operator 11-25: air traffic control, not a book): fields and one-l
    \`edge-{go,swift,python,ts,rust}\`) are NOT P0 (mark normal priority / P2 instead). Ordinary
    features and clean-ups are not P0, however large. Most issues are not.
 10. Failed PR routing (\`failed_pr_route\`): Check \`.triage/failed-prs.md\`.
-   - If there is NO failed/closed PR for this issue: set \`failed_pr_route: "none"\`.
-   - If a failed PR exists AND this issue ALREADY went through a Judge or CTO pass: set \`failed_pr_route: "park"\` (escalates to \`status:parked\` + \`needs:human\`).
-   - If the PR failed on a reviewer/scope disagreement: set \`failed_pr_route: "judge"\` (routes to \`needs:judge\`).
-   - If the PR hit a technical/architectural blocker or ambiguity: set \`failed_pr_route: "cto"\` (routes to \`needs:cto\`).
+   - If there is NO failed/closed PR for this issue, OR the failed PR came BEFORE an existing Judge/CTO ruling (already adjudicated): set \`failed_pr_route: "none"\`.
+   - If \`Failed PR / bounce AFTER prior Judge or CTO: yes\`: set \`failed_pr_route: "park"\` (escalates to \`status:parked\` + \`needs:human\`).
+   - If an unadjudicated failed PR hit a reviewer/scope disagreement: set \`failed_pr_route: "judge"\` (routes to \`needs:judge\`).
+   - If an unadjudicated failed PR hit a technical/architectural blocker or ambiguity: set \`failed_pr_route: "cto"\` (routes to \`needs:cto\`).
    - If the spec itself is unclear or needs splitting: set \`failed_pr_route: "plan"\`.
    - If the failure was purely transient or already unblocked on main: set \`failed_pr_route: "ready"\`.
 
