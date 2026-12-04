@@ -2,7 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["asks", "cto_close", "failed_pr_route", "done_on_main", "done_evidence", "premise_valid", "premise_note", "language_change",
-               "ask_clear", "how_clear", "one_job", "size", "prerequisites", "operator_question", "tree_check", "cross_check", "p0"],
+               "ask_clear", "how_clear", "one_job", "size", "prerequisites", "operator_question", "tree_check", "cross_check", "priority", "p0"],
   "properties": {
     "asks": {"type": "string", "description": "What it asks, in one line."},
     "cto_close": {"type": "string", "enum": ["none", "completed", "not_planned"], "description": "Set to completed or not_planned ONLY when a binding CTO ruling explicitly directs closing the issue; otherwise none."},
@@ -33,7 +33,12 @@
     "cross_check": {"type": "string", "description": "Duplicates, successors, contradictions and overlapping open issues, one line each by number; or none found."},
     "scope_note": {"type": "string", "description": "When it will be worked: what already landed (SHAs) and exactly what remains, written as an instruction to the agent; for a split or a design pass, the directive (the parts, or the question the plan must settle). Empty otherwise. Terse: one-line bullets, no prose."},
     "refs": {"type": "string", "description": "For done or superseded: the landing SHAs and/or successor issues. Empty otherwise."},
-    "p0": {"type": "boolean", "description": "True only when the issue is particularly important to implement soon: a regression or wrong result on main, a broken test or pipeline, a correctness bug users hit, or work many open issues wait on. False for ordinary features and clean-ups, however large."},
-    "p0_reason": {"type": "string", "description": "For p0 true: why, in one sentence, with the evidence (a failing case, a commit, the waiting issues). Empty otherwise."}
+    "priority": {
+      "type": "string",
+      "enum": ["p0", "p1", "p2", "p3"],
+      "description": "Priority tier: p0 ONLY for broken build/CI/release; p1 for live Cranelift corpus regressions (main-corpus/clif-jit), critical correctness regressions on main, or work many open issues wait on; p2 for normal work (language features, ordinary bugs, clean-ups); p3 for non-Cranelift secondary emitter-only regressions (radix-hir-{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}, edge-{go,swift,python,ts,rust,c})."
+    },
+    "p0": {"type": "boolean", "description": "True ONLY when priority is p0 (broken build, broken CI/pipeline, or broken release). False otherwise."},
+    "p0_reason": {"type": "string", "description": "When priority is p0, p1, or p3: why, in one sentence, with the evidence (a failing case, a commit, the waiting issues). Empty for p2."}
   }
 }
