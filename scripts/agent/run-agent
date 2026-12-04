@@ -61,20 +61,24 @@ COMMENT_ID=$(gh api --paginate "repos/$REPO/issues/$ISSUE/comments" \
 
 say() { echo "run-agent: $*"; }
 
-# The status comment: created once, then edited in place.
+# Live progress comment (OUTCOME empty) or final outcome comment (OUTCOME set).
 status_body() {
   local elapsed=$(( ($(date +%s) - T0) / 60 ))
-  local recent
+  local recent head
   # Terse, like a controller's strip (operator 11-25): one status line, one facts line, then only what
   # the next reader acts on. The full action list is in the job log.
   recent=$(tail -n 3 "$ACTIONS" | sed 's/^/- /')
-  printf '%s\n**Agent: %s** · round %s/3\n\n' "$MARK" "$PHASE" "$ROUND"
+  if [ -n "$OUTCOME" ]; then
+    head="<!-- agent-outcome: $OUTCOME run:${GITHUB_RUN_ID:-} -->"
+  else
+    head="$MARK"
+  fi
+  printf '%s\n**Agent: %s** · round %s/3\n\n' "$head" "$PHASE" "$ROUND"
   printf '`agent:%s` · `%s` · `%s` (%s, main %s) · %s/%s min · %s UTC · [log](%s)\n' "$AGENT" "${RUNNER_NAME:-?}" \
     "$BRANCH" "$FROM" "${MAIN:0:10}" "$elapsed" "$((BUDGET_S / 60))" "$(date -u +%H:%M)" "$RUN_URL"
   [ -n "$DETAIL" ] && printf '\n%s\n' "$DETAIL"
   [ -n "$recent" ] && printf '\nLast actions (%s in all):\n%s\n' "$(cat "$ACTIONS" 2>/dev/null | wc -l | tr -d ' ')" "$recent"
   [ -n "$NEXT_FEEDBACK" ] && printf '\n<details><summary>For the next round</summary>\n\n<!-- next-round-feedback -->\n%s\n<!-- /next-round-feedback -->\n</details>\n' "$NEXT_FEEDBACK"
-  [ -n "$OUTCOME" ] && printf '\n<!-- agent-outcome: %s run:%s -->\n' "$OUTCOME" "${GITHUB_RUN_ID:-}"
   return 0
 }
 status() {
@@ -84,26 +88,31 @@ status() {
   say "status: $PHASE (outcome ${OUTCOME:-none}, comment ${COMMENT_ID:-new})"
   local body; body=$(status_body)
   local i err="$RUNNER_TEMP/status-$ISSUE.err"
-  # The status comment is edited in place: progress for a person to read, best effort.
-  if [ -z "$COMMENT_ID" ]; then
-    COMMENT_ID=$(gh api "repos/$REPO/issues/$ISSUE/comments" -f body="$body" -q .id 2>"$err") || COMMENT_ID=""
-  else
-    gh api -X PATCH "repos/$REPO/issues/comments/$COMMENT_ID" -f body="$body" >/dev/null 2>"$err" || :
+  # In-progress updates edit the live status comment in place (best effort).
+  if [ -z "$OUTCOME" ]; then
+    if [ -z "$COMMENT_ID" ]; then
+      COMMENT_ID=$(gh api "repos/$REPO/issues/$ISSUE/comments" -f body="$body" -q .id 2>"$err") || COMMENT_ID=""
+    else
+      gh api -X PATCH "repos/$REPO/issues/comments/$COMMENT_ID" -f body="$body" >/dev/null 2>"$err" || :
+    fi
+    return 0
   fi
-  [ -n "$OUTCOME" ] || return 0
   # The outcome, which the reconciler acts on, is a comment of its own: a create, not an edit. An
   # edit of the status comment can be answered with success and then lost (11-23, #177 and #602: the
   # final edit came about 2 s after the previous one and the earlier body won, so finished rounds
   # read as lost, were re-run and parked). It carries the whole final status (the open items, the
   # next round's feedback, the reasoning), since the reconciler reads those from the comment whose
   # marker matches the run; the marker leads, so briefs and reviews treat it as the pipeline's own
-  # (.github/agent/issue-thread). The status comment's own marker line is left out, so this never
-  # becomes the status comment. Retried, and the job fails if it cannot be posted.
-  local note; note=$(printf '<!-- agent-outcome: %s run:%s -->\n%s' "$OUTCOME" "${GITHUB_RUN_ID:-}" "${body#"$MARK"}")
+  # (.github/agent/issue-thread). Retried, and the job fails if it cannot be posted. Once posted,
+  # delete the temporary live status comment so finished rounds do not leave duplicate comments.
   for i in 1 2 3 4; do
     local posted
-    if posted=$(gh api "repos/$REPO/issues/$ISSUE/comments" -f body="$note" -q '.id' 2>"$err"); then
+    if posted=$(gh api "repos/$REPO/issues/$ISSUE/comments" -f body="$body" -q '.id' 2>"$err"); then
       say "outcome $OUTCOME recorded as comment $posted on #$ISSUE"
+      if [ -n "$COMMENT_ID" ]; then
+        gh api -X DELETE "repos/$REPO/issues/comments/$COMMENT_ID" >/dev/null 2>"$err" || :
+        COMMENT_ID=""
+      fi
       return 0
     fi
     [ "$i" -lt 4 ] && { echo "run-agent: outcome comment failed ($(tail -c 300 "$err" | tr '\n' ' ')); retrying"; sleep $((i * 15)); }
