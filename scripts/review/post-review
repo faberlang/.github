@@ -142,6 +142,9 @@ def main():
         print(verdict)
         for f in findings:
             print(f"- [{f['severity']}] {f['title']} ({f.get('path', '')}:{f.get('line', '')})")
+    # Note: 3-round review escalation is handled by hub's reconciler (which auto-closes the failed PR
+    # and bounces the linked issue to `status:triage` + `status:auto`, where triage routes to
+    # issue-level `needs:judge` using an event-producing operator token).
     verdict_file = os.environ.get("VERDICT_FILE")
     if verdict_file:
         with open(verdict_file, "w") as out:
