@@ -280,6 +280,43 @@ def has_open_sub_issues(it: dict) -> bool:
     return int(subs.get("total") or 0) > int(subs.get("completed") or 0)
 
 
+_CHECKLIST_ISSUE_RE = re.compile(
+    r"(?m)^\s*[-*]\s+\[[ xX]\]\s+[\[`*_]*(?:https://github\.com/([^/\s]+/[^/\s]+)/issues/|#)(\d+)\b"
+)
+
+
+def parse_checklist_issue_nums(body: str, self_num: int = 0) -> list[int]:
+    """Extract same-repo issue numbers from Markdown task-list lines (`- [ ] #1234`) in an issue body."""
+    if not body:
+        return []
+    out: list[int] = []
+    seen: set[int] = set()
+    for m in _CHECKLIST_ISSUE_RE.finditer(body):
+        repo_part, num_s = m.group(1), m.group(2)
+        if repo_part and REPO and repo_part.lower() != REPO.lower():
+            continue
+        num = int(num_s)
+        if num <= 0 or num == self_num or num in seen:
+            continue
+        seen.add(num)
+        out.append(num)
+    return out
+
+
+def effective_sub_summary(it: dict, by_num: dict[int, dict] | None = None) -> dict[str, int]:
+    """Return native sub_issues_summary when populated, else derive counts from Markdown checklist children."""
+    subs = it.get("sub_issues_summary") or {}
+    tot = int(subs.get("total") or 0)
+    done = int(subs.get("completed") or 0)
+    if tot > 0:
+        return {"total": tot, "completed": done}
+    cnums = parse_checklist_issue_nums(it.get("body") or "", int(it.get("number") or 0))
+    if not cnums or by_num is None:
+        return {"total": 0, "completed": 0}
+    open_cnt = sum(1 for c in cnums if c in by_num and by_num[c].get("state", "open") == "open")
+    return {"total": len(cnums), "completed": max(0, len(cnums) - open_cnt)}
+
+
 P0_LABELS = {"priority:p0", "remediate:p0"}
 P1_LABELS = {"priority:p1", "remediate:p1"}
 P2_LABELS = {"priority:p2", "remediate:p2"}
@@ -450,22 +487,35 @@ class GraphCache:
             if num in self._subs:
                 return self._subs[num]
         it = self._get_node(num)
+        out: list[dict] = []
+        seen_nums: set[int] = set()
+        need_api = True
         if it is not None and "sub_issues_summary" in it:
             subs = it.get("sub_issues_summary") or {}
             if int(subs.get("total") or 0) <= int(subs.get("completed") or 0):
-                with self._lock:
-                    self._subs[num] = []
-                return []
-        out: list[dict] = []
-        for page in range(1, 4):
-            data = gh_json("api", f"repos/{REPO}/issues/{num}/sub_issues?per_page=100&page={page}", check=False) or []
-            if not isinstance(data, list) or not data:
-                break
-            for s in data:
-                if s.get("state") == "open" and self._is_same_repo(s) and (not self.is_public or is_trusted(s)):
-                    out.append(self._put_node(s))
-            if len(data) < 100:
-                break
+                need_api = False
+        if need_api:
+            for page in range(1, 4):
+                data = gh_json("api", f"repos/{REPO}/issues/{num}/sub_issues?per_page=100&page={page}", check=False) or []
+                if not isinstance(data, list) or not data:
+                    break
+                for s in data:
+                    if s.get("state") == "open" and self._is_same_repo(s) and (not self.is_public or is_trusted(s)):
+                        node = self._put_node(s)
+                        if node["number"] not in seen_nums:
+                            seen_nums.add(node["number"])
+                            out.append(node)
+                if len(data) < 100:
+                    break
+        # Supplement with Markdown task-list children (`- [ ] #1234`) from issue body at 0 API cost.
+        if it is not None:
+            for cnum in parse_checklist_issue_nums(it.get("body") or "", num):
+                if cnum in seen_nums:
+                    continue
+                child = self.by_num.get(cnum)
+                if child is not None and child.get("state", "open") == "open":
+                    seen_nums.add(cnum)
+                    out.append(self._put_node(child))
         with self._lock:
             self._subs[num] = out
         return out
@@ -538,7 +588,11 @@ SPECIAL_ACTIONABLE_CLASSES = frozenset({
 })
 
 
-def classify_special_node(it: dict, busy_issues: set[int]) -> str:
+def classify_special_node(
+    it: dict,
+    busy_issues: set[int],
+    by_num: dict[int, dict] | None = None,
+) -> str:
     """Classify an open issue in a `special` epic tree into a concise operational bucket."""
     n = it["number"]
     lbls = label_set(it)
@@ -557,9 +611,9 @@ def classify_special_node(it: dict, busy_issues: set[int]) -> str:
         return "stale_claimed"
     if it.get("assignees"):
         return "assigned_no_human"
-    subs = it.get("sub_issues_summary") or {}
-    sub_tot = int(subs.get("total") or 0)
-    sub_done = int(subs.get("completed") or 0)
+    subs = effective_sub_summary(it, by_num)
+    sub_tot = subs["total"]
+    sub_done = subs["completed"]
     if sub_tot > 0 and sub_done < sub_tot:
         return "parent_open"
     deps = it.get("issue_dependencies_summary") or {}
@@ -643,7 +697,7 @@ def trace_special_epics(
                 it = cache.nodes.get(num) or by_num.get(num)
                 if not it or it.get("state") != "open":
                     continue
-                cls = classify_special_node(it, busy_issues)
+                cls = classify_special_node(it, busy_issues, by_num)
                 if cls in SPECIAL_ACTIONABLE_CLASSES:
                     actionable_nums.append(num)
                 node_entries.append({
@@ -658,7 +712,7 @@ def trace_special_epics(
             trees.append({
                 "epic": rnum,
                 "title": (root.get("title") or "")[:95],
-                "sub_issues_summary": dict(root.get("sub_issues_summary") or {}),
+                "sub_issues_summary": effective_sub_summary(root, by_num),
                 "nodes": node_entries,
                 "actionable_nums": actionable_nums,
                 "truncated": len(visited) >= MAX_SPECIAL_TREE_NODES or bool(frontier),
@@ -1580,11 +1634,11 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
             if num in busy_issues:
                 rejected.append(f"{tag}: issue has an active run or open PR")
                 continue
-            if has_open_sub_issues(it):
+            eff_subs = effective_sub_summary(it, by_num)
+            if has_open_sub_issues(it) or (eff_subs["total"] > eff_subs["completed"]):
                 rejected.append(f"{tag}: still has open sub-issues")
                 continue
-            subs_tot = int((it.get("sub_issues_summary") or {}).get("total") or 0)
-            if SPECIAL_LABEL in existing and "epic" in existing and subs_tot == 0:
+            if SPECIAL_LABEL in existing and "epic" in existing and eff_subs["total"] == 0:
                 rejected.append(f"{tag}: empty `special` epic (0 sub-issues); hands off until populated or unmarked by operator")
                 continue
             if not dry_run:
@@ -1756,7 +1810,9 @@ def render_special_progress(
     """
     epic_num = tree["epic"]
     epic_it = by_num.get(epic_num) or (gcache.nodes.get(epic_num) if gcache else None) or {}
-    subs = epic_it.get("sub_issues_summary") or tree.get("sub_issues_summary") or {}
+    subs = effective_sub_summary(epic_it, by_num) if epic_it else (tree.get("sub_issues_summary") or {})
+    if subs.get("total", 0) == 0 and (tree.get("sub_issues_summary") or {}).get("total", 0) > 0:
+        subs = tree["sub_issues_summary"]
     sub_tot = int(subs.get("total") or 0)
     sub_done = int(subs.get("completed") or 0)
 
@@ -1775,7 +1831,7 @@ def render_special_progress(
         it = by_num.get(num) or (gcache.nodes.get(num) if gcache else None)
         if not it or it.get("state") != "open":
             continue
-        cls = classify_special_node(it, busy_issues)
+        cls = classify_special_node(it, busy_issues, by_num)
         if num == epic_num and cls == "parent_open":
             continue
         open_tracked += 1
