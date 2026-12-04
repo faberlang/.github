@@ -524,13 +524,19 @@ else. Check the time with \`date -u +%H:%M\`.
    passing. The run is stopped at $STOP_AT UTC; work not handed in by then waits for another
    round.
 
-**Part of the issue is a fine hand-in; claiming the whole of it is not.** If you cannot meet every
-"done when" item in this run, hand in a cohesive part: it builds, every test still passes, no
-program reaches anything half-built (never admit a construct before the lowering behind it
-exists; a building block nothing calls yet is fine), and \`.done-when\` says honestly which items
-are met and what is left. An item that needs a person (an operator's ruling or unavailable hardware) is
-not met until that has happened: say so and leave it open. A review checks every claim; a false
-claim costs a round, an honest partial does not.
+**A partial (\`Refs\`) hand-in is fine ONLY when it ships real, wired progress; busywork is not.**
+If you cannot meet every "done when" item in this run, hand in a cohesive, substantive slice: it
+builds, every test still passes, no program reaches anything half-built (never admit a construct
+before the lowering behind it exists), and \`.done-when\` says honestly which items are met and what
+is left. **Do NOT hand in zero-progress micro-PRs:**
+- never add unwired dead code (\`#[allow(dead_code)]\` structs/helpers, unused parameters, or dispatch
+  arms that unconditionally return \`Err(NotYetImplemented)\` with unreachable tails);
+- never hand in test-only bug-pinning PRs (\`.expect_err(...)\` scratchpad repros) that change zero
+  production code while leaving the issue's bug unfixed;
+- never pad a PR with trivial duplicate tests or inventory-only churn when you have budget left to
+  implement the actual fix.
+An item that needs a person (an operator's ruling or unavailable hardware) is not met until that has
+happened: say so and leave it open. A review checks every claim and rejects busywork partials.
 
 **A failing test your change does not reach is not yours.** When an item asks for a suite or a
 filter to pass and a test fails in code your change does not touch (another module or crate, a
@@ -552,6 +558,9 @@ Do not:
   this work is about that target);
 - weaken, skip or delete a test to make it pass, or loosen a validator, checker or refusal so a
   case gets through; run the MIR interpreter (\`--device interpreter\`, \`-c\`, the REPL);
+- raise a frozen file-size or hygiene ceiling (e.g. \`scripta/check-tracked-file-size.allow\` or
+  \`naming_budgets.toml\` — split new tests into a new \`*_test.rs\` file instead), or strip
+  localization from \`locale/*/pack.toml\` by replacing localized templates with bare \`"{detail}"\`;
 - describe more than the diff does: \`.commit-message\` and \`.done-when\` say what the change does
   and what a test or a run showed, never what was intended;
 - commit, push, rebase, reset or otherwise rewrite the branch's commits (the job commits your
@@ -649,12 +658,14 @@ else. Check the time with \`date -u +%H:%M\`.
    passing. The run is stopped at $STOP_AT UTC; work not handed in by then waits for another
    round.
 
-**Part of the issue is a fine hand-in; claiming the whole of it is not.** If you cannot meet every
-"done when" item in this run, hand in a cohesive part: checks you can satisfy pass, every existing
-test still passes, nothing half-built is left behind, and \`.done-when\` says honestly which items
-are met and what is left. An item that needs a person (an operator's ruling, an upstream compiler
-fix, or unavailable hardware) is not met until that has happened: say so and leave it open. A
-review checks every claim; a false claim costs a round, an honest partial does not.
+**A partial (\`Refs\`) hand-in is fine ONLY when it ships real, wired progress; busywork is not.**
+If you cannot meet every "done when" item in this run, hand in a cohesive, substantive slice: checks
+you can satisfy pass, every existing test still passes, nothing half-built is left behind, and
+\`.done-when\` says honestly which items are met and what is left. Never hand in zero-progress
+micro-PRs (unwired dead code, test-only bug-pinning scratchpads with no production fix, or duplicate
+test padding). An item that needs a person (an operator's ruling, an upstream compiler fix, or
+unavailable hardware) is not met until that has happened: say so and leave it open. A review checks
+every claim and rejects busywork partials.
 
 **A failing test your change does not reach is not yours.** When an item asks for a suite to pass
 and a test fails in code your change does not touch (another module, a pre-existing failure that
