@@ -778,7 +778,11 @@ Return ONLY valid JSON matching the required schema.
 # Guardrail-Enforced Action Executor
 # ---------------------------------------------------------------------------
 
-def _is_pr_all_green(pr_info: dict, pr_comments: list[dict] | None = None) -> tuple[bool, str]:
+def _is_pr_all_green(
+    pr_info: dict,
+    pr_comments: list[dict] | None = None,
+    linked_issue: dict | None = None,
+) -> tuple[bool, str]:
     if pr_info.get("state") != "OPEN":
         return False, f"PR is {pr_info.get('state')}"
     if pr_info.get("isDraft"):
@@ -786,8 +790,12 @@ def _is_pr_all_green(pr_info: dict, pr_comments: list[dict] | None = None) -> tu
     if pr_info.get("isCrossRepository"):
         return False, "PR is from a fork (cross-repository)"
     head = pr_info.get("headRefName") or ""
-    if not head.startswith("agent/"):
-        return False, f"head branch `{head}` is not `agent/*`"
+    m_head = re.match(r"^agent/issue-(\d+)$", head)
+    if not m_head:
+        return False, f"head branch `{head}` is not `agent/issue-N`"
+    if not isinstance(linked_issue, dict) or linked_issue.get("state") != "closed":
+        st = (linked_issue or {}).get("state") or "missing"
+        return False, f"linked issue #{m_head.group(1)} is not closed (`{st}`)"
     head_sha = pr_info.get("headRefOid") or ""
     if not head_sha:
         return False, "missing headRefOid"
@@ -1183,18 +1191,30 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
                 created = gh_json(*cmd)
                 new_num = int(created["number"])
                 new_id = created["id"]
+                wire_errors: list[str] = []
                 if pnum is not None:
                     try:
                         gh("api", f"repos/{REPO}/issues/{pnum}/sub_issues", "-F", f"sub_issue_id={new_id}")
-                    except RuntimeError:
-                        pass
+                    except RuntimeError as wexc:
+                        wire_errors.append(f"parent #{pnum}: {wexc}")
                 for blk in (op.get("blocked_by") or [])[:5]:
-                    bit = fetch_target(int(blk))
-                    if bit and bit.get("id") and "pull_request" not in bit:
-                        try:
-                            gh("api", f"repos/{REPO}/issues/{new_num}/dependencies/blocked_by", "-F", f"issue_id={bit['id']}")
-                        except RuntimeError:
-                            pass
+                    blk_num = int(blk)
+                    bit = fetch_target(blk_num)
+                    if not bit or not bit.get("id") or "pull_request" in bit:
+                        wire_errors.append(f"blocker #{blk_num}: not found or untrusted")
+                        continue
+                    try:
+                        gh("api", f"repos/{REPO}/issues/{new_num}/dependencies/blocked_by", "-F", f"issue_id={bit['id']}")
+                    except RuntimeError as wexc:
+                        if "already been taken" not in str(wexc).lower() and "422" not in str(wexc):
+                            wire_errors.append(f"blocker #{blk_num}: {wexc}")
+                if wire_errors:
+                    rejected.append(
+                        f"{tag}: created #{new_num} without trigger labels {trig} because dependency wiring failed: {'; '.join(wire_errors)}"
+                    )
+                    used["total"] += 1
+                    used["create"] += 1
+                    continue
                 if trig:
                     add_labels(new_num, trig)
                 created_tag = f"#{new_num}"
@@ -1235,8 +1255,12 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
                 rejected.append(f"{tag}: must be an open same-repo `status:stuck` `agent/*` PR")
                 continue
             if act == "merge":
+                m_head = re.match(r"^agent/issue-(\d+)$", head)
+                linked_issue = None
+                if m_head:
+                    linked_issue = gh_json("api", f"repos/{REPO}/issues/{int(m_head.group(1))}", check=False)
                 pr_comments = gh_json("api", f"repos/{REPO}/issues/{pr_num}/comments?per_page=100", check=False) or []
-                ok, why = _is_pr_all_green(pr_info, pr_comments)
+                ok, why = _is_pr_all_green(pr_info, pr_comments, linked_issue)
                 if not ok:
                     rejected.append(f"{tag}: refused merge ({why})")
                     continue
