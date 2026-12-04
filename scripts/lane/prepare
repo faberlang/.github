@@ -28,7 +28,13 @@ reclone() {
   [ -n "$url" ] || { say "no origin or LANE_CLONE_URL to re-clone from"; exit 1; }
   cd "$LANE_DIR"          # never delete the directory this runs in
   rm -rf "$repo.new"
-  git clone -q "$url" "$repo.new"
+  if [[ "$url" == https://github.com/* ]] && [ -n "${GH_TOKEN:-}" ]; then
+    local auth
+    auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+    git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" clone -q "$url" "$repo.new"
+  else
+    git clone -q "$url" "$repo.new"
+  fi
   rm -rf "$repo" && mv "$repo.new" "$repo"
   reset_config "$repo"
   cd "$repo"

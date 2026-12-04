@@ -27,8 +27,10 @@ jobs:
           set -euo pipefail
           : "${LANE_DIR:?this runner is not a lane}"
           tools="$GITHUB_WORKSPACE/_org_tools/scripts"
-          export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
-          export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          if [ "$GITHUB_REPOSITORY" != "faberlang/radix" ] || [ ! -d "${LANE_REPO:-}/.git" ]; then
+            export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
+            export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          fi
           mkdir -p "$LANE_DIR/repos"
           repo=$(bash "$tools/lane/prepare" "main")
           { echo "ORG_TOOLS=$tools"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
