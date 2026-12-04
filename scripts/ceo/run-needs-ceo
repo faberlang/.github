@@ -1031,7 +1031,8 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
                 try:
                     gh("api", f"repos/{REPO}/issues/{num}/dependencies/blocked_by", "-F", f"issue_id={bit['id']}")
                 except RuntimeError as exc:
-                    if "already been taken" not in str(exc).lower() and "422" not in str(exc):
+                    existing_deps = gh_json("api", f"repos/{REPO}/issues/{num}/dependencies/blocked_by?per_page=100", check=False) or []
+                    if not any(d.get("number") == blk for d in existing_deps):
                         rejected.append(f"{tag}: {exc}")
                         continue
             used["total"] += 1
@@ -1206,7 +1207,8 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
                     try:
                         gh("api", f"repos/{REPO}/issues/{new_num}/dependencies/blocked_by", "-F", f"issue_id={bit['id']}")
                     except RuntimeError as wexc:
-                        if "already been taken" not in str(wexc).lower() and "422" not in str(wexc):
+                        existing_deps = gh_json("api", f"repos/{REPO}/issues/{new_num}/dependencies/blocked_by?per_page=100", check=False) or []
+                        if not any(d.get("number") == blk_num for d in existing_deps):
                             wire_errors.append(f"blocker #{blk_num}: {wexc}")
                 if wire_errors:
                     rejected.append(
