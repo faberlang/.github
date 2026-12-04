@@ -1,3 +1,6 @@
+# Triggered immediately when `needs:cto` is applied to an issue by a human or by hub's reconciler
+# (which writes with the operator PAT, not GITHUB_TOKEN — triage.yml only posts verdict comments and
+# never applies labels itself).
 name: Needs CTO
 run-name: "Needs CTO #${{ github.event_name == 'issues' && github.event.issue.number || inputs.issue }}"
 

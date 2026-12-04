@@ -423,10 +423,10 @@ def apply_decision(num, outcome, comment, extra, issue_labels=()):
 
     if outcome == "route_judge":
         pr_num = extra["pr_number"]
-        gh("pr", "edit", str(pr_num), "-R", REPO, "--add-label", "needs:judge")
+        gh("issue", "edit", str(num), "-R", REPO, "--add-label", "needs:judge")
         marker = f"\n\n<!-- parked-resolver: route-judge:#{pr_num} -->"
         gh("issue", "comment", str(num), "-R", REPO, "--body", comment + marker + footer)
-        return f"routed PR #{pr_num} to needs:judge"
+        return f"routed issue #{num} (PR #{pr_num}) to needs:judge"
 
     if outcome == "split_epic":
         # Convert parent to epic first so a mid-loop failure cannot duplicate-file children on retry.

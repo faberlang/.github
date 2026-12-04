@@ -70,10 +70,20 @@ def clear_label() -> None:
     gh("api", "-X", "DELETE", f"repos/{REPO}/issues/{ISSUE}/labels/{LABEL}", check=False)
 
 
-def find_failed_pr(comments: list[dict]) -> dict | None:
+def is_safe_failed_pr(cand: dict, is_public: bool) -> bool:
+    if not isinstance(cand, dict) or cand.get("state") != "closed" or cand.get("merged_at"):
+        return False
+    if is_public:
+        head_repo = ((cand.get("head") or {}).get("repo") or {}).get("full_name") or ""
+        if head_repo != REPO or not is_trusted(cand):
+            return False
+    return True
+
+
+def find_failed_pr(comments: list[dict], is_public: bool) -> dict | None:
     owner = REPO.split("/")[0]
     prs = gh_json("api", f"repos/{REPO}/pulls?state=closed&head={owner}:agent/issue-{ISSUE}&per_page=10", check=False) or []
-    unmerged = [p for p in prs if isinstance(p, dict) and not p.get("merged_at")]
+    unmerged = [p for p in prs if is_safe_failed_pr(p, is_public)]
     unmerged.sort(key=lambda p: p.get("closed_at") or p.get("updated_at") or "", reverse=True)
     if unmerged:
         return unmerged[0]
@@ -81,16 +91,16 @@ def find_failed_pr(comments: list[dict]) -> dict | None:
         m = re.search(r"(?:PRs:\s*#|pull request #)(\d+)\b", c.get("body") or "")
         if m:
             cand = gh_json("api", f"repos/{REPO}/pulls/{m.group(1)}", check=False)
-            if isinstance(cand, dict) and not cand.get("merged_at"):
+            if is_safe_failed_pr(cand, is_public):
                 return cand
     return None
 
 
 def parse_judge_outcome(ruling: str) -> str:
-    matches = re.findall(r"<!--\s*judge-outcome:\s*(ready|needs-human)\s*-->", ruling, re.I)
-    if matches:
+    matches = re.findall(r"<!--\s*judge-outcome:\s*([^\s>]+)\s*-->", ruling, re.I)
+    if matches and matches[-1].lower() in ("ready", "needs-human"):
         return matches[-1].lower()
-    # Fail closed if the model omitted the explicit machine-readable directive.
+    # Fail closed if the final machine-readable directive is missing or invalid.
     return "needs-human"
 
 
@@ -119,11 +129,11 @@ def apply_labels(outcome: str) -> None:
 
     if outcome == "ready":
         add("status:ready")
-        drop((LABEL, "status:parked", "status:triage", "status:plan", "status:plan-review", "needs:human", "needs-human"))
+        drop((LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "needs:human", "needs-human"))
     else:
         add("status:parked")
         add("needs:human")
-        drop((LABEL, "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto"))
+        drop((LABEL, "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto"))
     if changed:
         gh(*args)
     print(f"needs-judge: applied outcome '{outcome}' on {REPO}#{ISSUE}")
@@ -138,13 +148,16 @@ def main() -> int:
 
     repo_info = gh_json("api", f"repos/{REPO}") or {}
     is_public = not bool(repo_info.get("private", False))
-    if is_public and ACTOR and not has_write_access(ACTOR):
+    if is_public and not has_write_access(ACTOR):
         print(f"skipping {REPO}#{ISSUE}: triggering actor {ACTOR!r} lacks write access on public repo")
         return 0
 
     iss = gh_json("api", f"repos/{REPO}/issues/{ISSUE}")
     if "pull_request" in iss:
         print(f"skipping {REPO}#{ISSUE}: this workflow handles issues, not pull requests")
+        return 0
+    if iss.get("state") != "open":
+        print(f"skipping {REPO}#{ISSUE}: issue is {iss.get('state')}")
         return 0
     existing = {lb["name"] for lb in (iss.get("labels") or [])}
     if EVENT_NAME == "issues" and LABEL not in existing:
@@ -160,14 +173,14 @@ def main() -> int:
     if is_public:
         raw_comments = [c for c in raw_comments if is_trusted(c)]
 
-    failed_pr = find_failed_pr(raw_comments)
+    failed_pr = find_failed_pr(raw_comments, is_public)
     pr_num = failed_pr["number"] if failed_pr else 0
     pr_sha = (failed_pr.get("head") or {}).get("sha", "") if failed_pr else ""
     pr_diff = ""
     pr_reviews = ""
     pr_comments = ""
     if pr_num:
-        pr_diff = gh("pr", "diff", str(pr_num), "-R", REPO, check=False) or "(diff unavailable)"
+        pr_diff = gh("pr", "diff", str(pr_num), "-R", REPO, check=False)
         rev_pages = gh_json("api", "--paginate", "--slurp", f"repos/{REPO}/pulls/{pr_num}/reviews", check=False) or []
         revs = [r for pg in rev_pages for r in (pg if isinstance(pg, list) else [pg])]
         if is_public:
@@ -203,7 +216,7 @@ def main() -> int:
             f"# Failed PR #{pr_num} (closed, head `{pr_sha[:10]}`)\n\n"
             f"## Reviewer Findings on PR #{pr_num}\n{pr_reviews[:14000] or '(none)'}\n\n"
             f"## PR #{pr_num} Discussion\n{pr_comments[:8000] or '(none)'}\n\n"
-            f"## Failed PR Diff Excerpt (first 25 KB)\n```diff\n{pr_diff[:25000]}\n```"
+            f"## Failed PR Diff Excerpt (first 25 KB)\n```diff\n{(pr_diff or '(diff unavailable)')[:25000]}\n```"
             if pr_num else "# Failed PR\n(No closed unmerged PR found; judge based on the issue thread and codebase.)"
         )
 
@@ -244,6 +257,8 @@ End on the final line with EXACTLY ONE machine-readable tag:
             ["python3", str(pi_json), "--max-seconds", "1500", "--role", "judge", "--raw", str(prompt_path), str(out_path)],
             capture_output=True, text=True,
         )
+        if proc.stderr:
+            print(proc.stderr[-1000:], file=sys.stderr)
         if proc.returncode != 0 or not out_path.exists() or len(out_path.read_text().strip()) < 100:
             err = (proc.stderr or proc.stdout or "").strip()[-800:]
             print(f"::error title=Needs Judge failed::{err}", file=sys.stderr)
