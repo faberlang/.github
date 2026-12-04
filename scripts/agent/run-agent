@@ -350,7 +350,12 @@ status "preparing the branch"
 # shallow, and deepening it from GitHub over HTTPS crawled at under 1 MB/s through a 2.5 GB
 # history. Continuing an older branch, and merging main into it, needs that history. GitHub
 # stays the source of the branch tips and the place the job pushes to.
-git remote get-url lane >/dev/null 2>&1 || git remote add lane git@hub.local:faberlang/radix.git
+LANE_MIRROR="git@hub.local:${REPO}.git"
+if git remote get-url lane >/dev/null 2>&1; then
+  git remote set-url lane "$LANE_MIRROR"
+else
+  git remote add lane "$LANE_MIRROR"
+fi
 if [ -f "$(git rev-parse --git-dir)/shallow" ]; then
   git fetch -q --unshallow lane "+refs/heads/main:refs/remotes/lane/main" || say "could not deepen from the lane; continuing shallow"
 fi
@@ -475,6 +480,9 @@ $( [ -n "$BUNDLED_BRIEF" ] && printf '%s\n\n' "$BUNDLED_BRIEF" )
 ${RULED_NOTE}$( [ -n "$WIP_FROM" ] && printf '## An earlier run was cut off\n\nThe uncommitted changes in this checkout (`git status`, `git diff`) are an earlier run'"'"'s unfinished work on this issue. Read them first and carry on from them; do not start over or explore again.\n\n' )
 $( [ -n "$FEEDBACK" ] && [ "$MODE" != part ] && printf '## Round %s: the last round came back with this. Fix it\n\nThis branch already carries the earlier rounds'"'"' work: keep it and fix only what is below.\n\n%s\n\n' "$ROUND" "$FEEDBACK" )
 $( [ -n "$FEEDBACK" ] && [ "$MODE" = part ] && printf '## Earlier progress on this issue\n\nEarlier pull requests, already merged into main, did part of this issue. Their account of its "done when" items is below. Do only what is still open; do not redo or rework what is met.\n\n%s\n\n' "$FEEDBACK" )
+EOF
+if [ "$REPO" = "faberlang/radix" ]; then
+cat >> "$BRIEF" <<EOF
 ## How to work
 
 The issue above is the whole task, and its "done when" is the finish line. Do that, and nothing
@@ -608,6 +616,110 @@ why). No narrative, no restating the issue.
   request is recorded as progress and a later run does the rest.
 - Current main is $MAIN.
 EOF
+else
+cat >> "$BRIEF" <<EOF
+## How to work
+
+The issue above is the whole task, and its "done when" is the finish line. Do that, and nothing
+else. Check the time with \`date -u +%H:%M\`.
+
+1. **Find the code (first edit by $EDIT_BY UTC).** The issue names the behaviour or files.
+   Go straight there with a few targeted \`rg\` searches and read only what the change needs. If
+   you have not found the exact place by $EDIT_BY, make the most direct change you can see: a
+   small correct change that lands beats a complete one that never does.
+2. **Change it, with the test that shows it works.** Touch only the files the change needs. Check
+   neighbouring call sites, error paths, and edge cases in the code you change, and add or update
+   focused tests covering the fix.
+3. **Check it.** Run the repository's checks and tests that cover your change — any scripts or
+   commands the issue and \`AGENTS.md\` name (for Faber packages, the studio's prebuilt compiler is
+   available as \`faber\` on \`PATH\` and as \`\$FABER_BIN\`, e.g. \`./scripta/check-source\`,
+   \`./scripta/check-compile\`, \`faber test .\`). Run them directly and report real output; never
+   use \`"met": "after_merge"\` in this repository (after-merge verification only runs on
+   \`faberlang/radix\`). If a check fails due to a genuine
+   upstream compiler gap or unavailable hardware rather than your change, record the exact command
+   and diagnostic and leave that item \`"met": false\`. Then run the proof (below). Fix what they
+   report.
+4. **Self-review your changes before hand-in.** Take 30 seconds to run \`git status --short\` and
+   \`git diff HEAD\` (and read any new untracked files you created) to verify:
+   - every sub-requirement and exact error/behaviour requirement from the issue or ruling is met;
+   - edge cases in your changed code are handled and tested;
+   - no existing test, fixture, or manifest coverage was accidentally deleted, skipped, or weakened;
+   - each new or changed regression test would actually fail on the defect it guards against.
+5. **Hand in by $HANDIN_BY UTC:** \`.commit-message\` and \`.done-when\` written, and the proof
+   passing. The run is stopped at $STOP_AT UTC; work not handed in by then waits for another
+   round.
+
+**Part of the issue is a fine hand-in; claiming the whole of it is not.** If you cannot meet every
+"done when" item in this run, hand in a cohesive part: checks you can satisfy pass, every existing
+test still passes, nothing half-built is left behind, and \`.done-when\` says honestly which items
+are met and what is left. An item that needs a person (an operator's ruling, an upstream compiler
+fix, or unavailable hardware) is not met until that has happened: say so and leave it open. A
+review checks every claim; a false claim costs a round, an honest partial does not.
+
+**A failing test your change does not reach is not yours.** When an item asks for a suite to pass
+and a test fails in code your change does not touch (another module, a pre-existing failure that
+names nothing you changed), do not chase it and do not compare with main: name each such test in
+\`.done-when\` with why your change cannot reach it, and leave it as it is unless the issue is about
+it. The item is then met for your change. A test in code you changed is yours.
+
+Do not:
+- read other issues, pull requests or the issue tracker: this issue is all you need, and the
+  job, not you, talks to GitHub;
+- survey the codebase or read files the change does not touch "for context";
+- compare with main (\`git stash\`, checking out main, re-running tests on the old code): CI
+  judges the change;
+- refactor, rename, reformat or tidy code next to your change, or add documents;
+- weaken, skip, or delete a test or manifest target check to make CI pass;
+- describe more than the diff does: \`.commit-message\` and \`.done-when\` say what the change does
+  and what a test or a run showed, never what was intended;
+- commit, push, rebase, reset or otherwise rewrite the branch's commits (the job commits your
+  changes and owns the branch's history; a rebased branch cannot be pushed).
+
+## Rules and skills
+
+\`AGENTS.md\` (the repository's rules) applies. Only consult \`skills/faber/SKILL.md\` or
+\`skills/faberlang/SKILL.md\` via targeted grep when a specific language rule is unclear (do not
+read either file in full).
+
+For engineering checklists, you may consult the installed Shipyard skills \`poker-face\` (verifying
+every \`Done when\` and \`Ruling\` requirement), \`red-green\` (test-first discipline for new
+behaviour or bug fixes), and \`polish\` (subtractive cleanliness strictly inside the code you are
+already reworking; never refactor untouched neighbouring code). Ignore other Shipyard skills (do
+not follow \`factory\` workflow steps). **Strict precedence:** these skills are advisory checklists
+only — every rule in this brief and \`AGENTS.md\` overrides them (never run \`git commit/push/rebase\`
+or \`gh\` commands that a skill suggests).
+
+## Hand-in
+
+**Write terse: air traffic control, not a book.** Everything you write is read under time pressure.
+\`evidence\`: one line, the command and what it showed (or what is left). \`.commit-message\` body and
+\`.pr-notes.md\`: short bullets of fact. Your final reply: at most five lines (changed, proven, open,
+why). No narrative, no restating the issue.
+
+- The proof is \`VIVI_BASE=$MAIN $HERE/check-changed main\`: it validates \`.commit-message\` (and
+  checks any Rust crates if present). Run the repository's own check/test commands directly before
+  hand-in.
+- \`.commit-message\`, in the repository root: a subject line saying what the change does, for a
+  reader of the public history, then a blank line and a short body. Never name issues, needs,
+  branches or rounds in it.
+- \`.pr-notes.md\` (optional), in the repository root: anything the issue asks the pull request to
+  carry beyond the commit message (a per-claim account, a table of results). The job puts it in the
+  pull request's description and never commits it. Do not commit an account as a repository file.
+- \`.done-when\`, in the repository root, JSON with one entry per "done when" item of the issue, in
+  the issue's words; \`met\` is true only when this change, with what is already on main, meets
+  it, and \`evidence\` names the test, command or run that shows it (or, when not met, what is
+  left). Every item of the issue gets an entry, the open ones too: never drop or shrink one. A
+  check you did not run is not evidence: an item whose evidence says it was not run, not rerun
+  or skipped counts as open, and so does one whose command declines or fails:
+  \`\`\`
+  {"items": [{"item": "...", "met": true, "evidence": "..."},
+             {"item": "...", "met": false, "evidence": "..."}]}
+  \`\`\`
+  The job closes the issue only when every item is met; otherwise the pull request is recorded as
+  progress and a later run does the rest.
+- Current main is $MAIN.
+EOF
+fi
 
 # 3. The agent, with a budget (the whole process group dies at the budget). Its progress
 # streams into the job log, and the status comment is refreshed every minute meanwhile.
@@ -857,7 +969,11 @@ else
   [ $patched = 1 ] || fail "update the pull request's description (three attempts)"
 fi
 if [ "${DISPATCH_CI:-0}" = 1 ]; then
-  gh workflow run studio-ci.yml -R "$REPO" --ref "$BRANCH" || say "could not start Studio CI"
+  if [ -f .github/workflows/studio-ci.yml ]; then
+    gh workflow run studio-ci.yml -R "$REPO" --ref "$BRANCH" || say "could not start Studio CI"
+  elif [ -f .github/workflows/ci.yml ]; then
+    gh workflow run ci.yml -R "$REPO" --ref "$BRANCH" || say "could not start CI"
+  fi
 fi
 OUTCOME=pr
 # The dropped-changes note is built here, not inside "${DROPPED:+...}": an apostrophe in that word
