@@ -13,9 +13,11 @@ Env: REPO, ISSUE, RUN_ID, ROUND, optional PLAN_RUN_ID.
 import base64
 import json
 import os
+import re
 import sys
 
 VERDICTS = ("clear", "blocking", "split", "needs-operator")
+PLAN_BLOCK_RE = re.compile(r"(?:\r?\n)*(?:---(?:\r?\n)+)?<!--\s*plan\s*-->.*?<!--\s*/plan\s*-->\s*", re.S)
 
 
 def answer(path):
@@ -32,9 +34,26 @@ def answer(path):
 
 def plan(path):
     data = answer(path)
-    if not isinstance(data, dict) or not isinstance(data.get("plan"), str) or len(data["plan"].strip()) < 200:
+    if not isinstance(data, dict) or not isinstance(data.get("plan"), str) or len(data["plan"].strip()) < 40:
         sys.exit("the planner gave no valid plan")
     print(data["plan"].strip())
+
+
+def update_body(body_path, plan_path, sha):
+    """Preserve original issue body and replace (or append) a single fenced <!-- plan --> block."""
+    orig = open(body_path).read()
+    plan_md = open(plan_path).read().strip()
+    if not plan_md:
+        sys.exit("empty plan body")
+    plan_md = re.sub(r"^<!--\s*plan\s*-->\s*", "", plan_md)
+    plan_md = re.sub(r"\s*<!--\s*/plan\s*-->$", "", plan_md).strip()
+    base = PLAN_BLOCK_RE.sub("", orig).rstrip()
+    header = f"## Plan (verified at `{sha}`)" if sha else "## Plan"
+    block = f"<!-- plan -->\n{header}\n\n{plan_md}\n<!-- /plan -->"
+    if base:
+        print(f"{base}\n\n---\n{block}")
+    else:
+        print(block)
 
 
 def review(path, plan_url):
@@ -94,6 +113,8 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "plan":
         plan(sys.argv[2])
+    elif cmd == "update-body":
+        update_body(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "")
     elif cmd == "review":
         review(sys.argv[2], sys.argv[3])
     else:

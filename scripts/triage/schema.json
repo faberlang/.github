@@ -1,10 +1,16 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["asks", "done_on_main", "done_evidence", "premise_valid", "premise_note", "language_change",
+  "required": ["asks", "cto_close", "failed_pr_route", "done_on_main", "done_evidence", "premise_valid", "premise_note", "language_change",
                "ask_clear", "how_clear", "one_job", "size", "prerequisites", "operator_question", "tree_check", "cross_check", "p0"],
   "properties": {
     "asks": {"type": "string", "description": "What it asks, in one line."},
+    "cto_close": {"type": "string", "enum": ["none", "completed", "not_planned"], "description": "Set to completed or not_planned ONLY when a binding CTO ruling explicitly directs closing the issue; otherwise none."},
+    "failed_pr_route": {
+      "type": "string",
+      "enum": ["none", "judge", "cto", "plan", "ready", "park"],
+      "description": "When .triage/failed-prs.md shows a closed/failed PR for this issue: use 'park' if the issue already went through Judge or CTO before (needs:human); 'judge' if the PR failed due to a reviewer/scope disagreement; 'cto' if the PR hit a technical/architectural blocker or ambiguity; 'plan' if the spec needs clarification or splitting; 'ready' if the failure was transient/already resolved; 'none' if there is no failed PR."
+    },
     "done_on_main": {
       "type": "string", "enum": ["yes", "partly", "no"],
       "description": "Is the asked work already on main? yes: every done-when item is met (or a finer open issue replaces it entirely). partly: some items are met. no: none."

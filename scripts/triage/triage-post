@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 
-VERDICTS = ("ready", "plan", "close-completed", "close-not-planned", "language", "park")
+VERDICTS = ("ready", "plan", "judge", "cto", "close-completed", "close-not-planned", "language", "park")
 # The Build faber lane's lean binary on this studio (built from main every 30 min, alternating studios;
 # a periodic run never compiles faber). The per-commit debug build this used to take retired 11-24.
 FABER = "/Volumes/Lanes/vivi/cache/faber-builds/lean/current/faber"
@@ -67,7 +67,77 @@ def material(d):
             labels = ",".join(l["name"] for l in i["labels"])
             f.write(f"## #{i['number']} {i['title']}\nlabels: {labels}; created {i['created_at'][:10]}\n\n{(i.get('body') or '')[:2500]}\n\n")
     me = gh_items(f"repos/{repo}/issues/{n}")[0]
-    text = (me.get("body") or "") + "\n" + "\n".join((c.get("body") or "") for c in gh_items(f"repos/{repo}/issues/{n}/comments"))
+    comments = gh_items(f"repos/{repo}/issues/{n}/comments")
+    text = (me.get("body") or "") + "\n" + "\n".join((c.get("body") or "") for c in comments)
+    trusted_assoc = {"OWNER", "MEMBER", "COLLABORATOR"}
+    trusted_bots = {"github-actions[bot]", "faber-romanus-agents[bot]"}
+    def is_trusted_item(item):
+        if item.get("author_association") in trusted_assoc:
+            return True
+        return ((item.get("user") or {}).get("login") or "") in trusted_bots
+    trusted_comments = [c for c in comments if is_trusted_item(c)]
+    owner = repo.split("/")[0]
+    try:
+        closed_prs = [
+            p for p in gh_items(f"repos/{repo}/pulls?state=closed&head={owner}:agent/issue-{n}&per_page=10")
+            if not p.get("merged_at")
+        ]
+    except Exception:
+        closed_prs = []
+    if not closed_prs:
+        for c in reversed(trusted_comments):
+            m_pr = re.search(r"(?:PRs:\s*#|pull request #)(\d+)\b", c.get("body") or "")
+            if m_pr:
+                try:
+                    cand = gh_items(f"repos/{repo}/pulls/{m_pr.group(1)}")[0]
+                    if not cand.get("merged_at"):
+                        closed_prs = [cand]
+                        break
+                except Exception:
+                    pass
+    closed_prs.sort(key=lambda p: p.get("closed_at") or p.get("updated_at") or "", reverse=True)
+    latest_judge_or_cto_ts = max(
+        [c.get("created_at") or "" for c in trusted_comments
+         if (c.get("body") or "").strip().startswith(("<!-- judge-verdict", "<!-- cto-opinion -->"))]
+        or [""]
+    )
+    latest_bounce_ts = max(
+        [c.get("created_at") or "" for c in trusted_comments
+         if "<!-- bounced-to-triage -->" in (c.get("body") or "")]
+        or [""]
+    )
+    latest_pr_close_ts = (closed_prs[0].get("closed_at") or "") if closed_prs else ""
+    latest_fail_ts = max(latest_bounce_ts, latest_pr_close_ts)
+    has_failed_pr = bool(closed_prs or latest_bounce_ts)
+    failed_after_judge_or_cto = bool(latest_judge_or_cto_ts and latest_fail_ts > latest_judge_or_cto_ts)
+    fp_lines = [
+        f"# Failed / Closed PRs for #{n}",
+        f"- Prior trusted Judge or CTO comment on this issue: {'yes (' + latest_judge_or_cto_ts[:19] + ')' if latest_judge_or_cto_ts else 'no'}",
+        f"- Failed PR / bounce AFTER prior Judge or CTO: {'yes' if failed_after_judge_or_cto else 'no'}",
+        "",
+    ]
+    for p in closed_prs[:3]:
+        pnum = p["number"]
+        sha = (p.get("head") or {}).get("sha", "")[:10]
+        fp_lines.append(f"## Closed PR #{pnum} (head `{sha}`, closed {p.get('closed_at', '')[:19]}): {p.get('title', '')}")
+        try:
+            revs = [r for r in gh_items(f"repos/{repo}/pulls/{pnum}/reviews") if is_trusted_item(r)]
+            for r in revs[-4:]:
+                rb = (r.get("body") or "").strip()
+                if rb:
+                    fp_lines.append(f"- Review ({r.get('state', '')}): {rb[:1000]}")
+        except Exception:
+            pass
+        fp_lines.append("")
+    if not closed_prs:
+        fp_lines.append("(no closed unmerged agent PRs found)")
+    with open(f"{d}/failed-prs.md", "w") as f:
+        f.write("\n".join(fp_lines) + "\n")
+    with open(f"{d}/meta.json", "w") as f:
+        json.dump({
+            "has_failed_pr": has_failed_pr,
+            "failed_after_judge_or_cto": failed_after_judge_or_cto,
+        }, f)
     # In the order the issue cites them (the body first), not alphabetically, when there are many.
     paths = list(dict.fromkeys(p.rstrip(".,:;)`'\"").split(":")[0] for p in PATH_RE.findall(text)))[:60]
     shas = list(dict.fromkeys(SHA_RE.findall(text)))[:30]
@@ -142,10 +212,14 @@ def material(d):
         f.write("\n".join(rows) + "\n")
 
 
-def derive(a, unproven_cases, sha_on_main, ruled=False):
+def derive(a, unproven_cases, sha_on_main, ruled=False, has_failed_pr=False, failed_after_judge_or_cto=False):
     """The bucket from the answers: the first rule that fits (operator 11-23). "Done" closes only on
     hard evidence: every cited case passed (or none is cited) and the evidence names a commit that
     is on main; otherwise it counts as partly done."""
+    if a.get("cto_close") == "completed":
+        return "close-completed", "binding CTO ruling directed closing as completed"
+    if a.get("cto_close") == "not_planned":
+        return "close-not-planned", "binding CTO ruling directed closing as not planned / superseded"
     done = a["done_on_main"]
     if done == "yes" and (unproven_cases or not sha_on_main):
         done = "partly"
@@ -153,13 +227,24 @@ def derive(a, unproven_cases, sha_on_main, ruled=False):
         return "close-completed", "the work is already on main"
     if not a["premise_valid"]:
         return "close-not-planned", "it cannot be worked as written"
+    if failed_after_judge_or_cto:
+        return "park", "a PR failed after a prior Judge/CTO pass; escalating to needs:human"
     # A ruled issue (`language:ruled`) is a language change the operator approved: the change itself
     # routes nowhere; a question beyond the ruling is an operator question (11-25: #446 and #147, ruled
     # epics at their closing audit, parked as "language" again).
     if a["language_change"] and not ruled:
         return "language", "it needs a Faber language change"
+    fpr = a.get("failed_pr_route", "none") if has_failed_pr else "none"
+    if fpr == "judge":
+        return "judge", "a failed PR had a review/scope dispute needing T0 Judge guidance"
+    if fpr == "cto":
+        return "cto", "a failed PR hit a technical/architectural blocker needing CTO ruling"
+    if fpr == "park":
+        return "park", "a failed PR needs a human decision (needs:human)"
     if a["operator_question"].strip().lower() not in NON_ANSWERS or not a["ask_clear"]:
         return "park", "a decision only the operator can make comes first"
+    if fpr == "plan":
+        return "plan", "a failed PR showed the spec needs clarification or splitting"
     if not a["one_job"]:
         return "plan", "it is more than one agent job: the plan splits it"
     if not a["how_clear"]:
@@ -171,7 +256,9 @@ def record(path):
     raw = json.load(open(path))
     a = raw.get("structured_output")
     keys = ("asks", "done_evidence", "premise_note", "operator_question", "tree_check", "cross_check")
-    ok = (isinstance(a, dict) and a.get("done_on_main") in ("yes", "partly", "no")
+    ok = (isinstance(a, dict) and a.get("cto_close", "none") in ("none", "completed", "not_planned")
+          and a.get("failed_pr_route", "none") in ("none", "judge", "cto", "plan", "ready", "park")
+          and a.get("done_on_main") in ("yes", "partly", "no")
           and a.get("size") in ("s", "m", "l", "xl")
           and all(isinstance(a.get(k), str) for k in keys)
           and all(isinstance(a.get(k), bool) for k in ("premise_valid", "language_change", "ask_clear", "how_clear", "one_job"))
@@ -185,6 +272,10 @@ def record(path):
         cases = [l for l in open(os.environ.get("CASES_FILE", "/dev/null")) if l.startswith("- `")]
     except OSError:
         cases = []
+    try:
+        meta = json.load(open(os.environ.get("META_FILE", "/dev/null")))
+    except (OSError, ValueError):
+        meta = {}
     unproven = [l for l in cases if "**pass**" not in l]  # failed, refused, timed out, not run: not proof
     shas = SHA_RE.findall(a["done_evidence"] + " " + (a.get("refs") or ""))
     # The checkout's own commit is no proof: it is on main by definition, so citing it ("in the tree
@@ -195,7 +286,11 @@ def record(path):
     if a["operator_question"].strip().lower() in NON_ANSWERS:
         a["operator_question"] = ""
     failing = unproven
-    v, why = derive(a, unproven, on_main, os.environ.get("RULED") == "1")
+    v, why = derive(
+        a, unproven, on_main, os.environ.get("RULED") == "1",
+        has_failed_pr=bool(meta.get("has_failed_pr")),
+        failed_after_judge_or_cto=bool(meta.get("failed_after_judge_or_cto")),
+    )
     pre = sorted(set(a["prerequisites"]) - {int(os.environ["ISSUE"])})
     yn = lambda b: "yes" if b else "no"
     lines = [f"<!-- triage-outcome: {v} run:{os.environ['RUN_ID']} blocked-by:{','.join(map(str, pre))} size:{a['size']} -->",

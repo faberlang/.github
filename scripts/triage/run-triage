@@ -46,7 +46,9 @@ when a specific rule is unclear (do not read either file in full). You may consu
 Shipyard skills \`goal-check\` and \`consequences\` as advisory checklists only; this prompt, its JSON
 schema, and \`AGENTS.md\` strictly override them (read-only; never run commands or mutate GitHub).
 
-The job prepared three files in the checkout:
+> **Binding Authority:** **CTO rulings (\`_CTO:\` / \`<!-- cto-opinion -->\` / \`<!-- cto-outcome: -->\`) are binding technical authority.** Never override a CTO decision or bounce a CTO-resolved issue back to \`needs:human\`/\`status:parked\` as an "operator decision". When a CTO ruling directs closing as completed, set \`cto_close: "completed"\` (and \`done_on_main: "yes"\`); when directing closing as superseded/obsolete, set \`cto_close: "not_planned"\` (and \`premise_valid: false\`); otherwise \`cto_close: "none"\`.
+
+The job prepared four files in the checkout:
 - \`.triage/cases.md\`: the corpus cases the issue cites, run just now with a faber built from main
   (clif-jit, cpu). A pass is evidence the work is done for that case on the CPU path; a fail, that
   it is not. CPU results say nothing about device (Metal, CUDA) execution.
@@ -54,6 +56,8 @@ The job prepared three files in the checkout:
   with whether each path still exists and which commit deleted it.
 - \`.triage/open-issues.md\`: every other open issue (number, title, labels, created date, body).
   Grep it by symbol names, diagnostic codes, corpus case names, paths and feature words.
+- \`.triage/failed-prs.md\`: any closed/failed PRs for this issue (with review findings) and whether
+  a prior Judge or CTO comment already exists on this issue.
 
 Read the issue in full (what it asks, its "done when", cited files and cases, its original discovery
 date; a "Checked against main" section may be stale), check it against the tree, its history and the
@@ -80,14 +84,22 @@ answer terse (operator 11-25: air traffic control, not a book): fields and one-l
 9. Is it particularly important to implement soon (P0, which jumps the work queue)? Yes only for a
    regression or wrong result on main, a broken test or pipeline, a correctness bug users hit, or
    work many open issues wait on; give the evidence. Non-Cranelift emitter-only regressions
-   (`radix-hir-{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}`,
-   `edge-{go,swift,python,ts,rust}`) are NOT P0 (mark normal priority / P2 instead). Ordinary
+   (\`radix-hir-{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}\`,
+   \`edge-{go,swift,python,ts,rust}\`) are NOT P0 (mark normal priority / P2 instead). Ordinary
    features and clean-ups are not P0, however large. Most issues are not.
+10. Failed PR routing (\`failed_pr_route\`): Check \`.triage/failed-prs.md\`.
+   - If there is NO failed/closed PR for this issue: set \`failed_pr_route: "none"\`.
+   - If a failed PR exists AND this issue ALREADY went through a Judge or CTO pass: set \`failed_pr_route: "park"\` (escalates to \`status:parked\` + \`needs:human\`).
+   - If the PR failed on a reviewer/scope disagreement: set \`failed_pr_route: "judge"\` (routes to \`needs:judge\`).
+   - If the PR hit a technical/architectural blocker or ambiguity: set \`failed_pr_route: "cto"\` (routes to \`needs:cto\`).
+   - If the spec itself is unclear or needs splitting: set \`failed_pr_route: "plan"\`.
+   - If the failure was purely transient or already unblocked on main: set \`failed_pr_route: "ready"\`.
 
 The bucket then follows by rule: done -> closed as completed; premise gone -> closed as not
-planned; language -> to the operator; an operator question or an unclear ask -> parked with the
-question; more than one job or an unclear how -> plan; else ready (after its prerequisites). So
-answer what is true, not what bucket you prefer. For ready or plan, write scope_note as the
+planned; failed PR after prior Judge/CTO -> parked (\`needs:human\`); failed PR review dispute ->
+\`judge\` (\`needs:judge\`); failed PR technical blocker -> \`cto\` (\`needs:cto\`); language -> \`language\`;
+an operator question or an unclear ask -> parked (\`needs:human\`); more than one job or an unclear
+how -> \`plan\`; else \`ready\` (after its prerequisites). So answer what is true, not what bucket you prefer. For ready or plan, write scope_note as the
 instruction the next agent or planner needs (what landed, what remains; or how to split). Report
 only what you verified; cite paths and SHAs.
 
@@ -99,11 +111,12 @@ review() {
 trap 'rm -rf "$WORK/.triage"' EXIT
 review || { tail -c 2000 "$OUT/claude.err"; failed "Triage LLM exited non-zero."; }
 cp "$WORK/.triage/cases.md" "$OUT/cases.md" 2>/dev/null || : > "$OUT/cases.md"
+cp "$WORK/.triage/meta.json" "$OUT/meta.json" 2>/dev/null || echo '{}' > "$OUT/meta.json"
 rm -rf "$WORK/.triage"
 # A ruled language change routes by its other answers, not to "language" (triage-post derive).
 RULED=$(gh api "repos/$REPO/issues/$ISSUE" -q '[.labels[].name] | if index("language:ruled") then "1" else "0" end') \
   || failed "could not read issue labels."
-export VERDICT_FILE=$OUT/verdict CASES_FILE=$OUT/cases.md RULED
+export VERDICT_FILE=$OUT/verdict CASES_FILE=$OUT/cases.md META_FILE=$OUT/meta.json RULED
 rm -f "$VERDICT_FILE"
 python3 "$HERE/triage-post" record "$OUT/claude.json" > "$OUT/record.md" && [ -s "$VERDICT_FILE" ] \
   || failed "the triage gave no valid answer."

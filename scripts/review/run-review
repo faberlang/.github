@@ -141,11 +141,12 @@ done
 # judgment, and ran out of rounds).
 HISTORY=$(python3 "$HERE/review-history.py" "$PR" "$REPO") || { echo "review-history.py failed" >&2; exit 2; }
 
-# Latest trusted T0 multi-repo judge adjudication comment on this PR (if any).
+# Latest trusted T0 multi-repo judge adjudication comment on this PR or its linked issue (if any).
 # Fail as infrastructure (exit 2) if the GitHub lookup fails, so binding rulings are never silently skipped.
-JUDGE_VERDICT=$(python3 - "$PR" "$REPO" <<'PY' 2>"$OUT/judge.err"
+JUDGE_VERDICT=$(python3 - "$PR" "$REPO" "$ISSUES" <<'PY' 2>"$OUT/judge.err"
 import json, re, subprocess, sys
 pr, repo = sys.argv[1], sys.argv[2]
+linked_issues = [x for x in (sys.argv[3] if len(sys.argv) > 3 else "").split() if x.isdigit()]
 # Use the checked-out PR head SHA (HEAD^2 on GitHub's merge commit, else HEAD) so the
 # verdict comparison always matches the exact tree being reviewed.
 r_head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD^2"], capture_output=True, text=True)
@@ -181,25 +182,40 @@ for line in r_cm.stdout.splitlines():
     c = json.loads(line)
     body = (c.get("body") or "").strip()
     if body.startswith("<!-- judge-verdict") and is_trusted(c):
-        verdicts.append(body)
+        verdicts.append(("pr", body))
+if not verdicts:
+    for iss_n in linked_issues:
+        r_ic = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/issues/{iss_n}/comments", "-q", ".[]"], capture_output=True, text=True)
+        if r_ic.returncode != 0:
+            sys.exit(f"issues/{iss_n}/comments: {(r_ic.stderr or r_ic.stdout).strip()[-200:]}")
+        for line in r_ic.stdout.splitlines():
+            if not line.strip():
+                continue
+            c = json.loads(line)
+            body = (c.get("body") or "").strip()
+            if body.startswith("<!-- judge-verdict") and is_trusted(c):
+                verdicts.append(("issue", body))
 if verdicts:
-    latest = verdicts[-1]
-    m = re.search(r"<!-- judge-verdict sha:([0-9a-f]+)", latest)
-    v_sha = m.group(1) if m else ""
-    if not v_sha:
-        print(f"NONBINDING\n_Status: verdict has no commit SHA (non-binding context only)_\n\n{latest}")
+    src_kind, latest = verdicts[-1]
+    if src_kind == "issue":
+        print(f"BINDING\n_Status: binding issue-level T0 Judge guidance posted on linked issue before this PR attempt._\n\n{latest}")
     else:
-        chk = subprocess.run(["git", "merge-base", "--is-ancestor", v_sha, pr_sha], capture_output=True)
-        if chk.returncode != 0:
-            print(f"NONBINDING\n_Status: judge commit `{v_sha}` is not an ancestor of PR head `{pr_sha[:12]}` (non-binding for OVERRULE; cannot verify intervening changes)_\n\n{latest}")
+        m = re.search(r"<!-- judge-verdict sha:([0-9a-f]+)", latest)
+        v_sha = m.group(1) if m else ""
+        if not v_sha:
+            print(f"NONBINDING\n_Status: verdict has no commit SHA (non-binding context only)_\n\n{latest}")
         else:
-            # Diff against HEAD (the actual merged tree under review, capturing both PR and base changes).
-            r_diff = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", v_sha, "HEAD"], capture_output=True, text=True)
-            if r_diff.returncode != 0:
-                sys.exit(f"git diff {v_sha} HEAD failed: {(r_diff.stderr or r_diff.stdout).strip()[-200:]}")
-            changed = [p for p in r_diff.stdout.split("\0") if p]
-            clist = ", ".join(f"`{p}`" for p in changed) if changed else "(none)"
-            print(f"BINDING\n_Status: judge commit `{v_sha}` vs reviewed tree `HEAD` (`{pr_sha[:12]}`). Files changed since ruling ({len(changed)}): {clist}_\n\n{latest}")
+            chk = subprocess.run(["git", "merge-base", "--is-ancestor", v_sha, pr_sha], capture_output=True)
+            if chk.returncode != 0:
+                print(f"NONBINDING\n_Status: judge commit `{v_sha}` is not an ancestor of PR head `{pr_sha[:12]}` (non-binding for OVERRULE; cannot verify intervening changes)_\n\n{latest}")
+            else:
+                # Diff against HEAD (the actual merged tree under review, capturing both PR and base changes).
+                r_diff = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", v_sha, "HEAD"], capture_output=True, text=True)
+                if r_diff.returncode != 0:
+                    sys.exit(f"git diff {v_sha} HEAD failed: {(r_diff.stderr or r_diff.stdout).strip()[-200:]}")
+                changed = [p for p in r_diff.stdout.split("\0") if p]
+                clist = ", ".join(f"`{p}`" for p in changed) if changed else "(none)"
+                print(f"BINDING\n_Status: judge commit `{v_sha}` vs reviewed tree `HEAD` (`{pr_sha[:12]}`). Files changed since ruling ({len(changed)}): {clist}_\n\n{latest}")
 PY
 ) || {
   echo "::error title=PR review did not run::could not read PR judge comments ($(tail -c 300 "$OUT/judge.err"))"
