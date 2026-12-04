@@ -22,6 +22,7 @@ EVENT_NAME = os.environ.get("EVENT_NAME", "issues")
 READY = "status:ready"
 AUTO = "status:auto"
 PICK = "status:pick"
+AUTO_PRIORITIES = {"priority:p0", "priority:p1"}
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
 SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report"}
@@ -142,8 +143,9 @@ def main() -> int:
         return 0
 
     existing = {lb["name"] for lb in (iss.get("labels") or [])}
-    if READY not in existing or AUTO not in existing:
-        print(f"skipping {REPO}#{ISSUE}: requires both {READY} and {AUTO} (have: {sorted(existing)})")
+    auto_reason = AUTO if AUTO in existing else next((p for p in ("priority:p0", "priority:p1") if p in existing), "")
+    if READY not in existing or not auto_reason:
+        print(f"skipping {REPO}#{ISSUE}: requires {READY} plus {AUTO} or priority:p0/p1 (have: {sorted(existing)})")
         return 0
     if is_public and not is_trusted(iss):
         print(f"skipping {REPO}#{ISSUE}: untrusted issue author on public repo")
@@ -177,11 +179,11 @@ def main() -> int:
         if drop_lbl in existing:
             delete_label(drop_lbl)
 
-    print(f"status-ready: promoted {REPO}#{ISSUE} ({READY} + {AUTO} -> {PICK})")
+    print(f"status-ready: promoted {REPO}#{ISSUE} ({READY} + {auto_reason} -> {PICK})")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as sf:
-            sf.write(f"**Status Ready #{ISSUE}:** `{READY}` + `{AUTO}` → `{PICK}`\n")
+            sf.write(f"**Status Ready #{ISSUE}:** `{READY}` + `{auto_reason}` → `{PICK}`\n")
     return 0
 
 
