@@ -29,7 +29,7 @@ MODELS_TOML = Path(os.environ.get("MODELS_TOML", "/Volumes/Lanes/vivi/cache/mode
 LABEL = "status:triage"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
-SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing"}
+SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report"}
 BOUNCE_MARK = "<!-- bounced-to-triage -->"
 DEVICE_PREFIXES = ("radix-device-", "radix-kir", "radix-mir-metal", "radix-mir-cuda", "radix-mir-llvm")
 _PERM_CACHE: dict[str, bool] = {}
@@ -307,6 +307,10 @@ def main() -> int:
         return 0
     if is_public and not is_trusted(iss):
         print(f"skipping {REPO}#{ISSUE}: untrusted issue author on public repo")
+        clear_label()
+        return 0
+    if existing & {"needs:ceo", "ceo-report"}:
+        print(f"skipping {REPO}#{ISSUE}: CEO orchestration issue")
         clear_label()
         return 0
 
