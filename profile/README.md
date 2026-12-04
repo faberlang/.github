@@ -110,7 +110,8 @@ curl -fsSL https://raw.githubusercontent.com/faberlang/faber/main/install.sh \
 **Check, update, or switch installed versions**
 ```sh
 faber update --check
-faber update
+faber update                 # Update to the latest stable release
+faber update --edge          # Update to the rolling edge build
 faber versions
 ```
 
@@ -140,6 +141,8 @@ Each repository's README states its own maturity and status.
 | [**faberlang/tree-sitter-faber**](https://github.com/faberlang/tree-sitter-faber) | Tree-sitter grammar and editor syntax highlighting |
 
 ## For Coding Agents
+
+The Faber CLI embeds installable Faber skills alongside these resources.
 
 | Entry point | Purpose |
 | --- | --- |
