@@ -1,0 +1,50 @@
+name: Org Needs CUDA
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        required: true
+        type: string
+      kind:
+        required: true
+        type: string
+
+jobs:
+  cuda:
+    runs-on: [self-hosted, faber-cuda]
+    concurrency:
+      group: needs-cuda-${{ github.repository }}-${{ inputs.kind }}-${{ inputs.number }}
+      cancel-in-progress: ${{ inputs.kind == 'pr' }}
+    timeout-minutes: 45
+    steps:
+      - name: Mint GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.FABER_APP_ID }}
+          private-key: ${{ secrets.FABER_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-issues: write
+          permission-metadata: read
+          permission-pull-requests: read
+      - uses: actions/checkout@v4
+        with:
+          repository: faberlang/.github
+          path: _org_tools
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: scripts/gpu
+      - name: Run Needs CUDA
+        env:
+          BACKEND: cuda
+          REPO: ${{ github.repository }}
+          ITEM_KIND: ${{ inputs.kind }}
+          ITEM_NUMBER: ${{ inputs.number }}
+          ACTOR: ${{ github.actor }}
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 "$GITHUB_WORKSPACE/_org_tools/scripts/gpu/run-needs-gpu"
