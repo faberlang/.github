@@ -423,10 +423,12 @@ def apply_decision(num, outcome, comment, extra, issue_labels=()):
 
     if outcome == "route_judge":
         pr_num = extra["pr_number"]
-        gh("pr", "edit", str(pr_num), "-R", REPO, "--add-label", "needs:judge")
-        marker = f"\n\n<!-- parked-resolver: route-judge:#{pr_num} -->"
+        # Route through status:triage + status:auto so hub's reconciler (which uses an event-producing
+        # operator token, unlike GITHUB_TOKEN) dispatches triage -> issue-level needs:judge cleanly.
+        gh("issue", "edit", str(num), "-R", REPO, "--remove-label", "status:parked", "--add-label", "status:triage,status:auto")
+        marker = f"\n\n<!-- bounced-to-triage -->\n<!-- parked-resolver: route-judge:#{pr_num} -->"
         gh("issue", "comment", str(num), "-R", REPO, "--body", comment + marker + footer)
-        return f"routed PR #{pr_num} to needs:judge"
+        return f"routed issue #{num} (PR #{pr_num}) to status:triage + status:auto for judge routing"
 
     if outcome == "split_epic":
         # Convert parent to epic first so a mid-loop failure cannot duplicate-file children on retry.

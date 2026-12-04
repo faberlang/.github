@@ -1,0 +1,26 @@
+# Triggered immediately when `needs:cto` is applied to an issue by a human or by hub's reconciler
+# (which writes with the operator PAT, not GITHUB_TOKEN — triage.yml only posts verdict comments and
+# never applies labels itself).
+name: Needs CTO
+run-name: "Needs CTO #${{ github.event_name == 'issues' && github.event.issue.number || inputs.issue }}"
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  cto:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'issues' && github.event.label.name == 'needs:cto' && github.event.issue.pull_request == null)
+    uses: faberlang/.github/.github/workflows/org-needs-cto.yml@main
+    with:
+      issue: ${{ github.event_name == 'issues' && format('{0}', github.event.issue.number) || inputs.issue }}
