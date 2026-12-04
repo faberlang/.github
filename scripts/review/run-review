@@ -291,7 +291,16 @@ Classify findings strictly into two severities (omit minor nits, style opinions,
   - breaks compilation, CI, or an existing test;
   - corrupts data/memory or leaves a reachable path panicking/broken in normal usage;
   - misses or violates an explicit requirement or \`Ruling\` of the issue;
-  - deletes, skips, or weakens a test without justification.
+  - deletes, skips, or weakens a test without justification;
+  - hands in a zero-progress / busywork \`Refs\` (partial) PR: test-only bug-pinning scratchpads
+    (\`.expect_err(...)\` asserting the bug is still broken with zero production fix), unwired dead
+    scaffolding (\`#[allow(dead_code)]\` items, unused parameters, or dispatch arms that
+    unconditionally return \`Err(NotYetImplemented)\` with unreachable tails), or duplicate test
+    padding while deferring the issue's actual fix (substantive self-contained modules/codecs with
+    real round-trip tests are fine);
+  - raises a frozen file-size/hygiene ceiling (e.g. \`scripta/check-tracked-file-size.allow\` — must
+    split new tests into a new \`*_test.rs\` file instead) or strips localization across
+    \`locale/*/pack.toml\` (e.g. replacing localized templates with bare \`"{detail}"\`).
 - **\`follow-up\`** (does **not** hold the merge — automatically filed as a new \`status:triage\` issue referencing this PR):
   - real bugs, edge cases, missing secondary target parity/tests, or residual technical debt that should be tracked and fixed later, but are **not** critical enough to block landing this PR.
 Report only what you verified. Do not report formatting. Empty findings is expected for clean PRs. Never block on code you did not read.
