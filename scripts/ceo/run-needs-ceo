@@ -1182,6 +1182,18 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
             else:
                 pnum = None
 
+            blocker_ids: list[tuple[int, int]] = []
+            blocker_err = ""
+            for blk_num in dict.fromkeys(int(b) for b in (op.get("blocked_by") or [])):
+                bit = fetch_target(blk_num)
+                if not bit or not bit.get("id") or "pull_request" in bit:
+                    blocker_err = f"blocker #{blk_num}: not found or untrusted"
+                    break
+                blocker_ids.append((blk_num, bit["id"]))
+            if blocker_err:
+                rejected.append(f"{tag}: {blocker_err}")
+                continue
+
             non_trig = [lb for lb in lbls if lb not in TRIGGER_LABELS]
             trig = [lb for lb in lbls if lb in TRIGGER_LABELS]
 
@@ -1198,14 +1210,9 @@ def execute_plan(plan: dict, state: dict, *, dry_run: bool = False) -> tuple[lis
                         gh("api", f"repos/{REPO}/issues/{pnum}/sub_issues", "-F", f"sub_issue_id={new_id}")
                     except RuntimeError as wexc:
                         wire_errors.append(f"parent #{pnum}: {wexc}")
-                for blk in (op.get("blocked_by") or [])[:5]:
-                    blk_num = int(blk)
-                    bit = fetch_target(blk_num)
-                    if not bit or not bit.get("id") or "pull_request" in bit:
-                        wire_errors.append(f"blocker #{blk_num}: not found or untrusted")
-                        continue
+                for blk_num, blk_id in blocker_ids:
                     try:
-                        gh("api", f"repos/{REPO}/issues/{new_num}/dependencies/blocked_by", "-F", f"issue_id={bit['id']}")
+                        gh("api", f"repos/{REPO}/issues/{new_num}/dependencies/blocked_by", "-F", f"issue_id={blk_id}")
                     except RuntimeError as wexc:
                         existing_deps = gh_json("api", f"repos/{REPO}/issues/{new_num}/dependencies/blocked_by?per_page=100", check=False) or []
                         if not any(d.get("number") == blk_num for d in existing_deps):
