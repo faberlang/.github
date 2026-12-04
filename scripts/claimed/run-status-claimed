@@ -201,7 +201,7 @@ def issue_tier(labels: set[str]) -> str:
     for t in ("t0", "t1", "t2"):
         if f"agent:{t}" in labels:
             return t
-    if labels & {"priority:p0", "priority:p1", "remediate:p0", "remediate:p1", "special"}:
+    if labels & {"priority:p0", "priority:p1", "remediate:p0", "remediate:p1"}:
         return "t1"
     if labels & EMITTER_LABELS or "priority:p3" in labels:
         return "t2"
