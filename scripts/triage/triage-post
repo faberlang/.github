@@ -333,10 +333,12 @@ def record(path):
              f"| One agent job? | {yn(a['one_job'])} |",
              f"| Estimated size | `size:{a['size']}` |",
              f"| Must wait for | {', '.join(f'#{x}' for x in pre) or 'nothing'} |", ""]
-    # P0 (operator 11-23): the triage may judge an issue particularly important; the orchestrator
-    # sets the board priority when the verdict sends it to work (ready or plan).
-    if a.get("p0") is True and v in ("ready", "plan"):
-        lines += [f"**Priority: P0**, because {(a.get('p0_reason') or '').strip()[:FIELD_MAX] or 'the triage judged it particularly important'}", ""]
+    prio = str(a.get("priority") or "").lower()
+    if prio not in ("p0", "p1", "p2", "p3"):
+        prio = "p0" if a.get("p0") is True else "p2"
+    if prio in ("p0", "p1", "p3") and v in ("ready", "plan"):
+        reason = (a.get("p0_reason") or "").strip()[:FIELD_MAX] or f"the triage assigned {prio.upper()}"
+        lines += [f"**Priority: {prio.upper()}**, because {reason}", ""]
     if a["done_evidence"].strip():
         lines += [f"**Done so far:** {a['done_evidence'].strip()}", ""]
     if not a["premise_valid"] and a["premise_note"].strip():
@@ -359,7 +361,8 @@ def record(path):
             json.dump({
                 "verdict": v,
                 "blocked_by": pre,
-                "p0": bool(a.get("p0")),
+                "priority": prio,
+                "p0": prio == "p0",
                 "failed_after_judge_or_cto": bool(meta.get("failed_after_judge_or_cto")),
                 "scope_note": (a.get("scope_note") or "").strip(),
             }, mf)

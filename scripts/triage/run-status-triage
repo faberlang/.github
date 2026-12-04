@@ -200,7 +200,13 @@ def wire_blocked_by(blocked: list[int]) -> None:
             print(f"WARNING: could not add blocked-by #{b} on #{ISSUE}: {exc}", file=sys.stderr)
 
 
-def apply_verdict(verdict: str, blocked: list[int], failed_after_judge_or_cto: bool, is_p0: bool = False) -> str:
+def apply_verdict(
+    verdict: str,
+    blocked: list[int],
+    failed_after_judge_or_cto: bool,
+    is_p0: bool = False,
+    priority: str | None = None,
+) -> str:
     fresh = gh_json("api", f"repos/{REPO}/issues/{ISSUE}")
     existing = {lb["name"] for lb in (fresh.get("labels") or [])}
     c_pages = gh_json("api", "--paginate", "--slurp", f"repos/{REPO}/issues/{ISSUE}/comments", check=False) or []
@@ -237,11 +243,22 @@ def apply_verdict(verdict: str, blocked: list[int], failed_after_judge_or_cto: b
         return "park"
 
     if verdict in ("ready", "plan", "judge", "cto"):
+        prio = (priority or "").lower()
+        if prio not in ("p0", "p1", "p2", "p3"):
+            prio = "p0" if is_p0 else ""
         add_prio: list[str] = []
-        if is_p0 and "priority:p0" not in existing:
+        if prio == "p0" and "priority:p0" not in existing:
             add_prio.append("priority:p0")
             remove_labels(("priority:p1", "priority:p2", "priority:p3"), existing)
-        if (is_p0 or bool({"priority:p0", "priority:p1"} & existing)) and "status:auto" not in existing:
+        elif prio == "p1" and "priority:p0" not in existing and "priority:p1" not in existing:
+            add_prio.append("priority:p1")
+            remove_labels(("priority:p2", "priority:p3"), existing)
+        elif prio == "p3" and not ({"priority:p0", "priority:p1"} & existing):
+            if "priority:p3" not in existing:
+                add_prio.append("priority:p3")
+            remove_labels(("priority:p2", "status:auto"), existing)
+            existing.discard("status:auto")
+        if (prio in ("p0", "p1") or bool({"priority:p0", "priority:p1"} & existing)) and "status:auto" not in existing:
             add_prio.append("status:auto")
         if add_prio:
             add_labels(add_prio, existing)
@@ -411,12 +428,11 @@ answer terse (operator 11-25: air traffic control, not a book): fields and one-l
    policy trade-off, a baseline to choose)? Write it as a question with the options and your
    recommendation. Doubt you can settle by reading or from the case results is not such a question:
    settle it.
-9. Is it particularly important to implement soon (P0, which jumps the work queue)? Yes only for a
-   regression or wrong result on main, a broken test or pipeline, a correctness bug users hit, or
-   work many open issues wait on; give the evidence. Non-Cranelift emitter-only regressions
-   (`radix-hir-{{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}}`,
-   `edge-{{go,swift,python,ts,rust}}`) are NOT P0 (mark normal priority / P2 instead). Ordinary
-   features and clean-ups are not P0, however large. Most issues are not.
+9. Assign priority (`priority`: `p0` / `p1` / `p2` / `p3`; set `p0: true` ONLY for `p0`):
+   - `p0`: broken build, broken CI/pipeline, or broken release ONLY (`build-red`, `faber-public-red`, `release-faber`).
+   - `p1`: live Cranelift corpus regressions (`main-corpus`, `clif-jit`), critical correctness regressions on main, or work many open issues wait on; give the evidence.
+   - `p2`: normal priority (language features, ordinary bugs, clean-ups — default for most issues).
+   - `p3`: non-Cranelift / secondary emitter-only regressions (`radix-hir-{{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}}`, `edge-{{go,swift,python,ts,rust,c}}`). These must stay below language stabilization.
 10. Failed PR routing (`failed_pr_route`): Check `.triage/failed-prs.md`.
    - If there is NO failed/closed PR for this issue, OR the failed PR came BEFORE an existing Judge/CTO ruling (already adjudicated): set `failed_pr_route: "none"`.
    - If `Failed PR / bounce AFTER prior Judge or CTO: yes`: set `failed_pr_route: "park"` (escalates to `status:parked` + `needs:human`).
@@ -496,9 +512,10 @@ only what you verified; cite paths and SHAs.
         blocked = [int(x) for x in (rec_meta.get("blocked_by") or [])]
         failed_after = bool(rec_meta.get("failed_after_judge_or_cto"))
         is_p0 = bool(rec_meta.get("p0"))
+        prio = rec_meta.get("priority")
 
         gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f", f"body={record_md}")
-        applied = apply_verdict(verdict, blocked, failed_after, is_p0=is_p0)
+        applied = apply_verdict(verdict, blocked, failed_after, is_p0=is_p0, priority=prio)
         print(f"status-triage: #{ISSUE} verdict={verdict} applied={applied}")
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:

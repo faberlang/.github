@@ -81,12 +81,11 @@ answer terse (operator 11-25: air traffic control, not a book): fields and one-l
    policy trade-off, a baseline to choose)? Write it as a question with the options and your
    recommendation. Doubt you can settle by reading or from the case results is not such a question:
    settle it.
-9. Is it particularly important to implement soon (P0, which jumps the work queue)? Yes only for a
-   regression or wrong result on main, a broken test or pipeline, a correctness bug users hit, or
-   work many open issues wait on; give the evidence. Non-Cranelift emitter-only regressions
-   (\`radix-hir-{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}\`,
-   \`edge-{go,swift,python,ts,rust}\`) are NOT P0 (mark normal priority / P2 instead). Ordinary
-   features and clean-ups are not P0, however large. Most issues are not.
+9. Assign priority (\`priority\`: \`p0\` / \`p1\` / \`p2\` / \`p3\`; set \`p0: true\` ONLY for \`p0\`):
+   - \`p0\`: broken build, broken CI/pipeline, or broken release ONLY (\`build-red\`, \`faber-public-red\`, \`release-faber\`).
+   - \`p1\`: live Cranelift corpus regressions (\`main-corpus\`, \`clif-jit\`), critical correctness regressions on main, or work many open issues wait on; give the evidence.
+   - \`p2\`: normal priority (language features, ordinary bugs, clean-ups — default for most issues).
+   - \`p3\`: non-Cranelift / secondary emitter-only regressions (\`radix-hir-{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}\`, \`edge-{go,swift,python,ts,rust,c}\`). These must stay below language stabilization.
 10. Failed PR routing (\`failed_pr_route\`): Check \`.triage/failed-prs.md\`.
    - If there is NO failed/closed PR for this issue, OR the failed PR came BEFORE an existing Judge/CTO ruling (already adjudicated): set \`failed_pr_route: "none"\`.
    - If \`Failed PR / bounce AFTER prior Judge or CTO: yes\`: set \`failed_pr_route: "park"\` (escalates to \`status:parked\` + \`needs:human\`).
