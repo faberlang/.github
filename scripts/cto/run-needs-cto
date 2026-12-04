@@ -17,6 +17,7 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+from urllib.parse import quote
 
 REPO = os.environ["REPO"]
 ISSUE = int(os.environ["ISSUE"])
@@ -29,6 +30,7 @@ MODELS_TOML = Path(os.environ.get("MODELS_TOML", "/Volumes/Lanes/vivi/cache/mode
 LABEL = "needs:cto"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
+SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing"}
 VALID_OUTCOMES = {
     "ready", "plan", "close-completed", "close-not-planned",
     "needs-human", "needs-metal", "needs-cuda", "blocked", "triage",
@@ -58,7 +60,7 @@ def has_write_access(login: str) -> bool:
     if login in TRUSTED_BOTS:
         return True
     if login not in _PERM_CACHE:
-        resp = gh_json("api", f"repos/{REPO}/collaborators/{login}/permission", check=False) or {}
+        resp = gh_json("api", f"repos/{REPO}/collaborators/{quote(login, safe='')}/permission", check=False) or {}
         _PERM_CACHE[login] = resp.get("permission", "") in ("admin", "maintain", "write")
     return _PERM_CACHE[login]
 
@@ -70,8 +72,38 @@ def is_trusted(item: dict) -> bool:
     return has_write_access(login)
 
 
+def never_worked(labels: set[str]) -> bool:
+    skip = set(SKIP_LABELS)
+    if "language:ruled" in labels:
+        skip.discard("language")
+    return bool(skip & labels) or any(lb == "peer" or lb.startswith("peer:") for lb in labels)
+
+
+def add_labels(names: list[str], existing: set[str]) -> None:
+    to_add = [lb for lb in names if lb not in existing]
+    if not to_add:
+        return
+    cmd = ["api", f"repos/{REPO}/issues/{ISSUE}/labels"]
+    for lb in to_add:
+        cmd.extend(["-f", f"labels[]={lb}"])
+    gh(*cmd)
+
+
+def trigger_label(lb: str, existing: set[str]) -> None:
+    """Apply a workflow-triggering label, re-applying it if already present so GitHub emits `labeled`."""
+    if lb in existing:
+        gh("api", "-X", "DELETE", f"repos/{REPO}/issues/{ISSUE}/labels/{quote(lb, safe='')}", check=False)
+    gh("api", f"repos/{REPO}/issues/{ISSUE}/labels", "-f", f"labels[]={lb}")
+
+
+def remove_labels(names: tuple[str, ...], existing: set[str]) -> None:
+    for lb in names:
+        if lb in existing:
+            gh("api", "-X", "DELETE", f"repos/{REPO}/issues/{ISSUE}/labels/{quote(lb, safe='')}", check=False)
+
+
 def clear_label() -> None:
-    gh("api", "-X", "DELETE", f"repos/{REPO}/issues/{ISSUE}/labels/{LABEL}", check=False)
+    gh("api", "-X", "DELETE", f"repos/{REPO}/issues/{ISSUE}/labels/{quote(LABEL, safe='')}", check=False)
 
 
 def fetch_linked_issues(text: str, is_public: bool) -> str:
@@ -136,65 +168,54 @@ def parse_unblock_verdict(opinion: str) -> str:
     return "needs-human"
 
 
-def apply_labels(verdict: str | None) -> None:
+def apply_labels(verdict: str | None) -> str:
     if not verdict or verdict not in VALID_OUTCOMES:
         clear_label()
-        return
+        return verdict or "none"
     fresh = gh_json("api", f"repos/{REPO}/issues/{ISSUE}")
     existing = {lb["name"] for lb in (fresh.get("labels") or [])}
     if verdict == "ready" and "language" in existing and "language:ruled" not in existing:
         print(f"WARNING: {REPO}#{ISSUE} has unruled 'language' label; routing ready -> needs-human")
         verdict = "needs-human"
 
-    args = ["issue", "edit", str(ISSUE), "-R", REPO]
-    changed = False
-
-    def drop(names: tuple[str, ...]) -> None:
-        nonlocal changed
-        for lb in names:
-            if lb in existing:
-                args.extend(["--remove-label", lb])
-                changed = True
-
-    def add(lb: str) -> None:
-        nonlocal changed
-        if lb not in existing:
-            args.extend(["--add-label", lb])
-            changed = True
-
-    if verdict in ("ready", "plan", "triage"):
+    applied = verdict
+    if verdict == "ready":
+        auto_ok = (
+            "status:auto" in existing
+            and not fresh.get("assignees")
+            and not ({"needs:judge", "needs:metal", "needs:cuda"} & existing)
+            and not never_worked(existing)
+        )
+        if auto_ok:
+            add_labels(["status:pick"], existing)
+            remove_labels((LABEL, "status:ready", "status:auto", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "needs:human", "needs-human", "blocked-on"), existing)
+            applied = "ready->pick (status:auto)"
+        else:
+            add_labels(["status:ready"], existing)
+            remove_labels((LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "needs:human", "needs-human", "blocked-on"), existing)
+    elif verdict in ("plan", "triage"):
         target = f"status:{verdict}"
-        add(target)
+        trigger_label(target, existing)
         others = tuple(
             lb for lb in (LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "status:ready", "needs:human", "needs-human", "blocked-on")
             if lb != target
         )
-        drop(others)
-        if changed:
-            gh(*args)
+        remove_labels(others, existing)
     elif verdict in ("needs-metal", "needs-cuda"):
-        add(verdict.replace("-", ":"))
-        drop((LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "status:ready", "needs:human", "needs-human", "blocked-on"))
-        if changed:
-            gh(*args)
+        add_labels([verdict.replace("-", ":")], existing)
+        remove_labels((LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "status:ready", "needs:human", "needs-human", "blocked-on"), existing)
     elif verdict == "needs-human":
-        add("status:parked")
-        add("needs:human")
-        drop((LABEL, "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto"))
-        if changed:
-            gh(*args)
+        add_labels(["status:parked", "needs:human"], existing)
+        remove_labels((LABEL, "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto"), existing)
     elif verdict == "blocked":
-        add("status:parked")
-        drop((LABEL, "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto", "needs:human", "needs-human"))
-        if changed:
-            gh(*args)
+        add_labels(["status:parked"], existing)
+        remove_labels((LABEL, "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto", "needs:human", "needs-human"), existing)
     elif verdict in ("close-completed", "close-not-planned"):
-        drop((LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "status:ready", "status:auto", "needs:human", "needs-human"))
-        if changed:
-            gh(*args)
         reason = "completed" if verdict == "close-completed" else "not_planned"
-        gh("issue", "close", str(ISSUE), "-R", REPO, "--reason", reason)
-    print(f"needs-cto: applied outcome '{verdict}' on {REPO}#{ISSUE}")
+        gh("api", "-X", "PATCH", f"repos/{REPO}/issues/{ISSUE}", "-f", "state=closed", "-f", f"state_reason={reason}")
+        remove_labels((LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "status:ready", "status:auto", "needs:human", "needs-human"), existing)
+    print(f"needs-cto: applied outcome '{applied}' on {REPO}#{ISSUE}")
+    return applied
 
 
 def main() -> int:
@@ -279,9 +300,10 @@ Labels: {lbls or '(none)'}
         prompt_path.write_text(prompt)
 
         pi_json = ORG_TOOLS / "agent" / "pi-json"
+        llm_env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
         proc = subprocess.run(
             ["python3", str(pi_json), "--max-seconds", "1500", "--role", "cto", "--raw", str(prompt_path), str(out_path)],
-            capture_output=True, text=True,
+            capture_output=True, text=True, env=llm_env,
         )
         if proc.stderr:
             print(proc.stderr[-1000:], file=sys.stderr)
@@ -290,19 +312,30 @@ Labels: {lbls or '(none)'}
             print(f"::error title=Needs CTO failed::{err}", file=sys.stderr)
             return 2
 
+        fresh_iss = gh_json("api", f"repos/{REPO}/issues/{ISSUE}")
+        fresh_labels = {lb["name"] for lb in (fresh_iss.get("labels") or [])}
+        if fresh_iss.get("state") != "open":
+            print(f"skipping post-cto mutation on {REPO}#{ISSUE}: issue is now {fresh_iss.get('state')}")
+            return 0
+        if EVENT_NAME == "issues" and LABEL not in fresh_labels:
+            print(f"skipping post-cto mutation on {REPO}#{ISSUE}: {LABEL} was removed while running")
+            return 0
+
         opinion = out_path.read_text().strip()
         verdict = parse_unblock_verdict(opinion)
+        if len(opinion) > 60000:
+            opinion = opinion[:59800] + f"\n\n[...truncated]\n<!-- cto-outcome: {verdict} -->"
         body = (
             f"<!-- cto-opinion -->\n"
             f"_CTO (`main` `{sha_main}` · [run]({RUN_URL}))_\n\n"
             f"{opinion}\n"
         )
         gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f", f"body={body}")
-        apply_labels(verdict)
+        applied = apply_labels(verdict)
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a") as sf:
-                sf.write(f"**Needs CTO #{ISSUE}:** `{verdict}`\n")
+                sf.write(f"**Needs CTO #{ISSUE}:** `{applied}`\n")
     return 0
 
 
