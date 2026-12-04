@@ -24,7 +24,7 @@ AUTO = "status:auto"
 PICK = "status:pick"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
-SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing"}
+SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report"}
 HOLD_LABELS = {
     "status:parked",
     "status:bundled",
