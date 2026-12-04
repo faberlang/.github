@@ -56,6 +56,22 @@ jobs:
           repo=$(bash "$tools/lane/prepare" "main")
           git -C "$repo" remote set-url origin "https://github.com/${{ github.repository }}.git"
           { echo "ORG_TOOLS=$tools"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
+      - name: Expose prebuilt faber (non-radix repos)
+        if: github.repository != 'faberlang/radix'
+        run: |
+          set -euo pipefail
+          cur="/Volumes/Lanes/vivi/cache/faber-builds/lean/current"
+          if [ -d "$cur" ]; then
+            d=$(cd "$cur" && pwd -P)
+            if [ -f "$d/ok" ] && [ -x "$d/faber" ]; then
+              echo "FABER_BIN=$d/faber" >> "$GITHUB_ENV"
+              echo "$d" >> "$GITHUB_PATH"
+              ver=$("$d/faber" --version 2>&1 | sed -n '1p' || true)
+              echo "faber: $d/faber (${ver:-unknown})"
+            else
+              echo "faber: $d is incomplete (missing ok or executable faber); skipping"
+            fi
+          fi
       - name: Run the agent
         working-directory: ${{ env.REPO_DIR }}
         env:
