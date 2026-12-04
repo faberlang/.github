@@ -30,7 +30,7 @@ MODELS_TOML = Path(os.environ.get("MODELS_TOML", "/Volumes/Lanes/vivi/cache/mode
 LABEL = "needs:cto"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
-SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report"}
+SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release"}
 VALID_OUTCOMES = {
     "ready", "plan", "close-completed", "close-not-planned",
     "needs-human", "needs-metal", "needs-cuda", "blocked", "triage",
@@ -258,8 +258,8 @@ def main() -> int:
         print(f"skipping {REPO}#{ISSUE}: untrusted issue author on public repo")
         clear_label()
         return 0
-    if existing & {"needs:ceo", "ceo-report"}:
-        print(f"skipping {REPO}#{ISSUE}: CEO orchestration issue")
+    if existing & {"needs:ceo", "ceo-report", "needs:release", "release"}:
+        print(f"skipping {REPO}#{ISSUE}: CEO/release orchestration issue")
         clear_label()
         return 0
 

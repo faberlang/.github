@@ -34,7 +34,7 @@ MODELS_TOML = Path(os.environ.get("MODELS_TOML", "/Volumes/Lanes/vivi/cache/mode
 LABEL = "status:claimed"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
-SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report"}
+SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release"}
 HOLD_LABELS = {
     "status:parked",
     "status:bundled",

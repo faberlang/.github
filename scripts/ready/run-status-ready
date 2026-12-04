@@ -25,7 +25,7 @@ PICK = "status:pick"
 AUTO_PRIORITIES = {"priority:p0", "priority:p1"}
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
-SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report"}
+SKIP_LABELS = {"language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release"}
 HOLD_LABELS = {
     "status:parked",
     "status:bundled",
