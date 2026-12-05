@@ -257,37 +257,49 @@ def scrub_illegal_done_when(body: str, items: list[dict]) -> tuple[str, list[dic
     out_lines: list[str] = []
     applied: list[dict] = []
     in_done_when = False
-    in_fence = False
+    fence_char: str | None = None
+    fence_len = 0
     skip_indent_gt: int | None = None
     removed_prev = False
     section_has_remaining: list[bool] = []
+    fence_open_re = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("```"):
-            skip_indent_gt = None
-            in_fence = not in_fence
+        if fence_char is not None:
+            if re.match(rf"^ {{0,3}}{re.escape(fence_char)}{{{fence_len},}}\s*$", line):
+                fence_char = None
+                fence_len = 0
             if in_done_when and section_has_remaining:
                 section_has_remaining[-1] = True
             out_lines.append(line)
             removed_prev = False
             continue
-        if not in_fence:
-            if DONE_WHEN_HEAD_RE.match(line):
-                in_done_when = True
-                skip_indent_gt = None
-                section_has_remaining.append(False)
-                out_lines.append(line)
-                removed_prev = False
-                continue
-            if in_done_when and SECTION_END_RE.match(line):
-                in_done_when = False
-                skip_indent_gt = None
-                out_lines.append(line)
-                removed_prev = False
-                continue
+        fm = fence_open_re.match(line)
+        if fm and not (fm.group(1).startswith("`") and "`" in fm.group(2)):
+            skip_indent_gt = None
+            fence_char = fm.group(1)[0]
+            fence_len = len(fm.group(1))
+            if in_done_when and section_has_remaining:
+                section_has_remaining[-1] = True
+            out_lines.append(line)
+            removed_prev = False
+            continue
+        if DONE_WHEN_HEAD_RE.match(line):
+            in_done_when = True
+            skip_indent_gt = None
+            section_has_remaining.append(False)
+            out_lines.append(line)
+            removed_prev = False
+            continue
+        if in_done_when and SECTION_END_RE.match(line):
+            in_done_when = False
+            skip_indent_gt = None
+            out_lines.append(line)
+            removed_prev = False
+            continue
 
-        if in_done_when and not in_fence:
+        if in_done_when:
             if skip_indent_gt is not None:
                 if stripped and (len(line) - len(line.lstrip(" \t"))) > skip_indent_gt:
                     continue

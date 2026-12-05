@@ -141,6 +141,10 @@ class TriageScrubIllegalDoneWhenTests(unittest.TestCase):
 
     def test_skips_noop_rewrite_and_short_targets_and_fenced_blocks(self):
         body = (
+            "~~~md\r\n"
+            "### Done when\r\n"
+            "- Run `cargo test -p faber` inside tilde fence.\r\n"
+            "~~~\r\n\r\n"
             "### Done when\r\n\r\n"
             "```\r\n"
             "- Run `cargo test -p faber` inside fenced example.\r\n"
@@ -151,6 +155,7 @@ class TriageScrubIllegalDoneWhenTests(unittest.TestCase):
         items = [
             {"line": "- short", "reason": "too short", "replacement": ""},
             {"line": "- Run `cargo test -p faber` inside fenced example.", "reason": "fenced", "replacement": ""},
+            {"line": "- Run `cargo test -p faber` inside tilde fence.", "reason": "tilde fenced", "replacement": ""},
             {"line": "- Keep `radix-kir` unit tests green.", "reason": "noop", "replacement": "Keep `radix-kir` unit tests green."},
         ]
         updated, applied, emptied = self.mod.scrub_illegal_done_when(body, items)
