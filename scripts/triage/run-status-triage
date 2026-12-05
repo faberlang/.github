@@ -30,7 +30,7 @@ LABEL = "status:triage"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
 SKIP_LABELS = {
-    "language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release",
+    "language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release", "needs:compact",
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
 }
 BOUNCE_MARK = "<!-- bounced-to-triage -->"
@@ -338,7 +338,7 @@ def main() -> int:
         print(f"skipping {REPO}#{ISSUE}: untrusted issue author on public repo")
         clear_label()
         return 0
-    if existing & {"needs:ceo", "ceo-report", "needs:release", "release", "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00"}:
+    if existing & {"needs:ceo", "ceo-report", "needs:release", "release", "needs:compact", "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00"}:
         print(f"skipping {REPO}#{ISSUE}: CEO/release orchestration issue")
         clear_label()
         return 0
