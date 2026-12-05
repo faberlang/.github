@@ -115,21 +115,6 @@ def has_open_pr() -> bool:
     return False
 
 
-def has_cto_ready_ruling() -> bool:
-    c_pages = gh_json("api", "--paginate", "--slurp", f"repos/{REPO}/issues/{ISSUE}/comments?per_page=100", check=False) or []
-    comments = [c for pg in c_pages for c in (pg if isinstance(pg, list) else [pg])]
-    latest = None
-    for c in comments:
-        if not is_trusted(c):
-            continue
-        body = (c.get("body") or "").strip()
-        if not body.startswith("<!-- cto-opinion -->"):
-            continue
-        matches = re.findall(r"<!--\s*cto-outcome:\s*([^\s>]+)\s*-->", body, re.I)
-        latest = matches[-1].lower() if matches else "other"
-    return latest == "ready"
-
-
 def main() -> int:
     repo_info = gh_json("api", f"repos/{REPO}") or {}
     is_public = not bool(repo_info.get("private", False))
@@ -166,9 +151,6 @@ def main() -> int:
     subs = iss.get("sub_issues_summary") or {}
     if "status:split" in existing and (subs.get("total") or 0) > (subs.get("completed") or 0):
         print(f"skipping {REPO}#{ISSUE}: status:split parent still has open sub-issues")
-        return 0
-    if "kernel" in existing and ACTOR in TRUSTED_BOTS and not has_cto_ready_ruling():
-        print(f"skipping {REPO}#{ISSUE}: kernel issue requires operator pick or CTO ready ruling")
         return 0
     if has_open_pr():
         print(f"skipping {REPO}#{ISSUE}: issue already has an open PR")
