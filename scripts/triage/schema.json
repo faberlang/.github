@@ -2,7 +2,7 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["asks", "cto_close", "failed_pr_route", "done_on_main", "done_evidence", "premise_valid", "premise_note", "language_change",
-               "ask_clear", "how_clear", "one_job", "size", "prerequisites", "operator_question", "tree_check", "cross_check", "priority", "p0"],
+               "ask_clear", "how_clear", "one_job", "size", "prerequisites", "operator_question", "tree_check", "cross_check", "priority", "p0", "illegal_done_when"],
   "properties": {
     "asks": {"type": "string", "description": "What it asks, in one line."},
     "cto_close": {"type": "string", "enum": ["none", "completed", "not_planned"], "description": "Set to completed or not_planned ONLY when a binding CTO ruling explicitly directs closing the issue; otherwise none."},
@@ -39,6 +39,29 @@
       "description": "Priority tier: p0 ONLY for broken build/CI/release; p1 for live Cranelift corpus regressions (main-corpus/clif-jit), critical correctness regressions on main, or work many open issues wait on; p2 for normal work (language features, ordinary bugs, clean-ups); p3 for non-Cranelift secondary emitter-only regressions (radix-hir-{go,ts,rust,swift,python,c,cobol,fortran,odin,pascal,basic}, edge-{go,swift,python,ts,rust,c})."
     },
     "p0": {"type": "boolean", "description": "True ONLY when priority is p0 (broken build, broken CI/pipeline, or broken release). False otherwise."},
-    "p0_reason": {"type": "string", "description": "When priority is p0, p1, or p3: why, in one sentence, with the evidence (a failing case, a commit, the waiting issues). Empty for p2."}
+    "p0_reason": {"type": "string", "description": "When priority is p0, p1, or p3: why, in one sentence, with the evidence (a failing case, a commit, the waiting issues). Empty for p2."},
+    "illegal_done_when": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["line", "reason", "replacement"],
+        "properties": {
+          "line": {
+            "type": "string",
+            "description": "Exact bullet/line from the issue body's Done-when section that requires something an agent lane cannot legally execute (e.g. `cargo build -p faber`, `cargo test -p faber`, running `faber` CLI integration tests, whole-workspace `cargo test`/`clippy`/`cargo doc`, benchmarks/timing/speedup gates, MIR interpreter `--device interpreter`/`-c`/REPL, or physical GPU/CUDA/Metal execution in-lane)."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Concise reason the agent lane cannot legally execute this item."
+          },
+          "replacement": {
+            "type": "string",
+            "description": "Empty string \"\" to remove the bullet completely from Done when. Only when the bullet is a compound line that also contains a distinct legal in-lane requirement, provide the cleaned replacement text (without leading bullet marker) keeping only the legal part."
+          }
+        }
+      },
+      "description": "Done-when lines in the issue body that require commands prohibited or impossible in an agent lane and must be removed (or stripped of their illegal clause) from Done when. Empty array [] when all Done-when items are legal in-lane or verifiable via CPU clif-jit after_merge."
+    }
   }
 }
