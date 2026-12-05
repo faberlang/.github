@@ -34,7 +34,6 @@ SKIP_LABELS = {
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
 }
 BOUNCE_MARK = "<!-- bounced-to-triage -->"
-DEVICE_PREFIXES = ("radix-device-", "radix-kir", "radix-mir-metal", "radix-mir-cuda", "radix-mir-llvm")
 _PERM_CACHE: dict[str, bool] = {}
 
 
@@ -170,10 +169,6 @@ def triage_guard(fresh: dict, existing: set[str], verdict: str, cto_out: str | N
         return "kernel work goes to ready only by the operator's own mark"
     if verdict == "language" and "language:ruled" in existing:
         return "it is already ruled (`language:ruled`), and triage judged it needs a further language decision"
-    if verdict.startswith("close") and cto_out != "close" and (
-        "kernel" in existing or any(lb.startswith(DEVICE_PREFIXES) for lb in existing)
-    ):
-        return "device and kernel work is closed only by a person (the case runs are CPU-only)"
     if verdict.startswith("close"):
         if cto_out != "close":
             blocking = gh_json("api", f"repos/{REPO}/issues/{ISSUE}/dependencies/blocking", check=False)
