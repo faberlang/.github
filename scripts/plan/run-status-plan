@@ -154,10 +154,10 @@ def apply_labels() -> str:
     existing = {lb["name"] for lb in (fresh.get("labels") or [])}
     if "language" in existing and "language:ruled" not in existing:
         add_labels(["status:parked", "needs:human"], existing)
-        remove_labels((LABEL, "status:plan-review", "status:auto", "status:ready", "status:pick", "status:claimed"), existing)
+        remove_labels((LABEL, "status:reject", "status:plan-review", "status:auto", "status:ready", "status:pick", "status:claimed"), existing)
         return "parked (unruled language)"
 
-    drop = (LABEL, "status:plan-review", "status:parked", "needs:human", "needs-human", "status:triage", "status:pick", "status:claimed")
+    drop = (LABEL, "status:plan-review", "status:parked", "status:reject", "needs:human", "needs-human", "status:triage", "status:pick", "status:claimed")
     if "status:auto" in existing:
         # Remove hold labels before emitting status:ready so status-ready.yml sees clean state.
         remove_labels(drop, existing)

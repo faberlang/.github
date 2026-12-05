@@ -40,6 +40,7 @@ SKIP_LABELS = {
 }
 HOLD_LABELS = {
     "status:parked",
+    "status:reject",
     "status:bundled",
     "needs:human",
     "needs-human",

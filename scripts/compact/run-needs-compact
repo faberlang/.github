@@ -51,7 +51,7 @@ STRIP_PREFIXES = ("status:", "needs:", "agent:", "size:", "radix-", "peer:", "ve
 STRIP_EXACT = {"peer", "blocked-on", "audited", "needs-human"}
 CLOSE_DROP_LABELS = (
     LABEL, "status:pick", "status:ready", "status:auto", "status:claimed", "status:triage",
-    "status:plan", "status:plan-review", "status:parked",
+    "status:plan", "status:plan-review", "status:parked", "status:reject",
     "needs:cto", "needs:judge", "needs:metal", "needs:cuda", "needs:human", "needs-human",
 )
 _PERM_CACHE: dict[str, bool] = {}
@@ -191,6 +191,8 @@ def _is_high_signal_comment(body: str, comment: dict) -> bool:
         "<!-- parked-resolver",
         "<!-- triage-outcome",
         "<!-- bounced-to-triage",
+        "<!-- reject-review",
+        "<!-- agent-rejected",
         "<!-- hw-verify-fail",
         "**Parked:**",
         "Back to planning:",

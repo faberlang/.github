@@ -200,7 +200,7 @@ def apply_labels(verdict: str | None) -> str:
 
     applied = verdict
     if verdict == "ready":
-        drop = (LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "needs:human", "needs-human", "blocked-on")
+        drop = (LABEL, "status:pick", "status:claimed", "status:parked", "status:reject", "status:triage", "status:plan", "status:plan-review", "needs:human", "needs-human", "blocked-on")
         if "status:auto" in existing:
             remove_labels(drop, existing)
             trigger_label("status:ready", existing)
@@ -211,23 +211,23 @@ def apply_labels(verdict: str | None) -> str:
         target = f"status:{verdict}"
         trigger_label(target, existing)
         others = tuple(
-            lb for lb in (LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "status:ready", "needs:human", "needs-human", "blocked-on")
+            lb for lb in (LABEL, "status:pick", "status:claimed", "status:parked", "status:reject", "status:triage", "status:plan", "status:plan-review", "status:ready", "needs:human", "needs-human", "blocked-on")
             if lb != target
         )
         remove_labels(others, existing)
     elif verdict in ("needs-metal", "needs-cuda"):
         add_labels([verdict.replace("-", ":")], existing)
-        remove_labels((LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "status:ready", "needs:human", "needs-human", "blocked-on"), existing)
+        remove_labels((LABEL, "status:pick", "status:claimed", "status:parked", "status:reject", "status:triage", "status:plan", "status:plan-review", "status:ready", "needs:human", "needs-human", "blocked-on"), existing)
     elif verdict == "needs-human":
         add_labels(["status:parked", "needs:human"], existing)
-        remove_labels((LABEL, "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto"), existing)
+        remove_labels((LABEL, "status:reject", "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto"), existing)
     elif verdict == "blocked":
         add_labels(["status:parked"], existing)
-        remove_labels((LABEL, "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto", "needs:human", "needs-human"), existing)
+        remove_labels((LABEL, "status:reject", "status:pick", "status:claimed", "status:ready", "status:triage", "status:plan", "status:plan-review", "status:auto", "needs:human", "needs-human"), existing)
     elif verdict in ("close-completed", "close-not-planned"):
         reason = "completed" if verdict == "close-completed" else "not_planned"
         gh("api", "-X", "PATCH", f"repos/{REPO}/issues/{ISSUE}", "-f", "state=closed", "-f", f"state_reason={reason}")
-        remove_labels((LABEL, "status:pick", "status:claimed", "status:parked", "status:triage", "status:plan", "status:plan-review", "status:ready", "status:auto", "needs:human", "needs-human"), existing)
+        remove_labels((LABEL, "status:pick", "status:claimed", "status:parked", "status:reject", "status:triage", "status:plan", "status:plan-review", "status:ready", "status:auto", "needs:human", "needs-human"), existing)
     print(f"needs-cto: applied outcome '{applied}' on {REPO}#{ISSUE}")
     return applied
 

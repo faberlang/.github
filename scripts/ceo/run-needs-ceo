@@ -53,7 +53,7 @@ HW_GATE_LABELS = {"needs:cuda", "needs:metal"}
 SPECIAL_LABEL = "special"
 SPECIAL_PROGRESS_MARKER = "<!-- special-progress"
 PICK_EXCLUDED = {
-    "status:parked", "status:plan", "status:plan-review", "status:triage",
+    "status:parked", "status:reject", "status:plan", "status:plan-review", "status:triage",
     "status:claimed", "status:releasing", "status:bundled", "epic", "other-repo",
     "needs:human", "needs-human", "needs:judge", "needs:cto", "needs:ceo", "ceo-report", "needs:release", "release", "needs:compact",
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
@@ -605,7 +605,7 @@ def classify_special_node(
         or bool(lbls & ({"status:releasing", "status:bundled", "status:plan-review"} | PROTECTED_LABELS))
     ):
         return "hands_off"
-    if n in busy_issues or bool(lbls & ({"status:triage", "status:plan", "needs:judge", "needs:cto"} | HW_GATE_LABELS)):
+    if n in busy_issues or bool(lbls & ({"status:triage", "status:plan", "status:reject", "needs:judge", "needs:cto"} | HW_GATE_LABELS)):
         return "in_flight"
     if "status:claimed" in lbls and "status:pick" not in lbls:
         return "stale_claimed"
@@ -952,7 +952,7 @@ def collect_repo_state(ceo_issue: dict, is_public: bool, flows: dict) -> dict:
                 and "needs:human" not in lbls
                 and not is_unruled_language(lbls)
                 and blocked_cnt == 0
-                and not (lbls & {"status:triage", "status:plan", "needs:judge", "needs:cto"})
+                and not (lbls & {"status:triage", "status:plan", "status:reject", "needs:judge", "needs:cto"})
             ):
                 unpicked_p0.append(it)
 
@@ -961,7 +961,7 @@ def collect_repo_state(ceo_issue: dict, is_public: bool, flows: dict) -> dict:
             and "status:pick" not in lbls
             and not assignees
             and blocked_cnt == 0
-            and not (lbls & ({"epic", "status:parked", "status:triage", "status:plan", "status:bundled", "needs:human", "needs:judge", "needs:cto", "other-repo", "status:releasing"} | PROTECTED_LABELS))
+            and not (lbls & ({"epic", "status:parked", "status:reject", "status:triage", "status:plan", "status:bundled", "needs:human", "needs:judge", "needs:cto", "other-repo", "status:releasing"} | PROTECTED_LABELS))
             and not has_peer_label(lbls)
             and not is_unruled_language(lbls)
             and not (sub_tot > 0 and sub_done < sub_tot)
@@ -971,7 +971,7 @@ def collect_repo_state(ceo_issue: dict, is_public: bool, flows: dict) -> dict:
         if (
             "needs:human" not in lbls
             and not is_unruled_language(lbls)
-            and not (lbls & ({"status:pick", "status:ready", "status:triage", "status:plan", "needs:judge", "needs:cto", "other-repo", "status:releasing", "status:bundled"} | PROTECTED_LABELS))
+            and not (lbls & ({"status:pick", "status:ready", "status:reject", "status:triage", "status:plan", "needs:judge", "needs:cto", "other-repo", "status:releasing", "status:bundled"} | PROTECTED_LABELS))
             and not has_peer_label(lbls)
             and not (sub_tot > 0 and sub_done < sub_tot)
             and not ("epic" in lbls and sub_tot == 0)
