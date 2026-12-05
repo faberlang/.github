@@ -6,93 +6,36 @@ on:
       issue:
         required: true
         type: string
+      shipyard_ref:
+        required: false
+        type: string
+        default: "main"
+    secrets:
+      APP_ID:
+        required: false
+      APP_PRIVATE_KEY:
+        required: false
+      FABER_APP_ID:
+        required: false
+      FABER_APP_PRIVATE_KEY:
+        required: false
+      AGENT_TOKEN:
+        required: false
+      SHIPYARD_LLM_ENV:
+        required: false
+      LLM_ENV:
+        required: false
 
 jobs:
   claimed:
-    runs-on: [self-hosted, faber-agent]
-    concurrency:
-      group: status-claimed-${{ github.repository }}-issue-${{ inputs.issue }}
-      cancel-in-progress: false
-    timeout-minutes: 75
-    steps:
-      - name: Mint GitHub App token
-        id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.FABER_APP_ID }}
-          private-key: ${{ secrets.FABER_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-actions: read
-          permission-contents: write
-          permission-issues: write
-          permission-metadata: read
-          permission-pull-requests: write
-      - uses: actions/checkout@v4
-        with:
-          repository: faberlang/.github
-          path: _org_tools
-          fetch-depth: 1
-      - name: Prepare checkout (main)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_FALLBACK_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          export GIT_TERMINAL_PROMPT=0
-          : "${LANE_DIR:?this runner is not a lane}"
-          tools="$GITHUB_WORKSPACE/_org_tools/scripts"
-          if [ "$GITHUB_REPOSITORY" = "faberlang/radix" ] && [ -n "${LANE_REPO:-}" ] && [ -d "$LANE_REPO/.git" ]; then
-            find "$LANE_REPO/.git" -name '*.lock' -delete 2>/dev/null || true
-            git -C "$LANE_REPO" config core.hooksPath /dev/null
-            if [ -n "${LANE_CLONE_URL:-}" ]; then
-              git -C "$LANE_REPO" remote set-url origin "$LANE_CLONE_URL" 2>/dev/null || true
-            fi
-            git -C "$LANE_REPO" fetch -q origin "+refs/heads/main:refs/remotes/origin/main" 2>/dev/null || true
-            git -C "$LANE_REPO" show "origin/main:.github/lane/prepare" > "$RUNNER_TEMP/prepare" 2>/dev/null \
-              || cp "$tools/lane/prepare" "$RUNNER_TEMP/prepare"
-            repo=$(bash "$RUNNER_TEMP/prepare" "main")
-            agent_script="$repo/.github/agent/run-agent"
-          else
-            export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
-            export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
-            mkdir -p "$LANE_DIR/repos"
-            repo=$(bash "$tools/lane/prepare" "main")
-            agent_script="$tools/agent/run-agent"
-          fi
-          git -C "$repo" remote set-url origin "https://github.com/${{ github.repository }}.git"
-          {
-            echo "ORG_TOOLS=$tools"
-            echo "REPO_DIR=$repo"
-            echo "LIBRARY_HOME=$LANE_DIR/repos"
-            echo "AGENT_SCRIPT=$agent_script"
-          } >> "$GITHUB_ENV"
-      - name: Expose prebuilt faber (non-radix repos)
-        if: github.repository != 'faberlang/radix'
-        run: |
-          set -euo pipefail
-          cur="/Volumes/Lanes/vivi/cache/faber-builds/lean/current"
-          if [ -d "$cur" ]; then
-            d=$(cd "$cur" && pwd -P)
-            if [ -f "$d/ok" ] && [ -x "$d/faber" ]; then
-              echo "FABER_BIN=$d/faber" >> "$GITHUB_ENV"
-              echo "$d" >> "$GITHUB_PATH"
-              ver=$("$d/faber" --version 2>&1 | sed -n '1p' || true)
-              echo "faber: $d/faber (${ver:-unknown})"
-            else
-              echo "faber: $d is incomplete (missing ok or executable faber); skipping"
-            fi
-          fi
-      - name: Run Status Claimed
-        working-directory: ${{ env.REPO_DIR }}
-        env:
-          REPO: ${{ github.repository }}
-          ISSUE: ${{ inputs.issue }}
-          ACTOR: ${{ github.actor }}
-          EVENT_NAME: ${{ github.event_name }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          GH_READ_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          ORG_TOOLS: ${{ env.ORG_TOOLS }}
-          AGENT_SCRIPT: ${{ env.AGENT_SCRIPT }}
-        run: python3 "$ORG_TOOLS/claimed/run-status-claimed"
+    uses: ianzepp/shipyard/.github/workflows/shipyard-status-claimed.yml@main
+    with:
+      issue: ${{ inputs.issue }}
+      runs_on: '["self-hosted", "faber-agent"]'
+      shipyard_ref: ${{ inputs.shipyard_ref }}
+    secrets:
+      APP_ID: ${{ secrets.APP_ID || secrets.FABER_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY || secrets.FABER_APP_PRIVATE_KEY }}
+      AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
+      SHIPYARD_LLM_ENV: ${{ secrets.SHIPYARD_LLM_ENV }}
+      LLM_ENV: ${{ secrets.LLM_ENV }}

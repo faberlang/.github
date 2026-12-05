@@ -25,71 +25,41 @@ on:
         required: false
         type: string
         default: "implement"
+      shipyard_ref:
+        required: false
+        type: string
+        default: "main"
     secrets:
+      APP_ID:
+        required: false
+      APP_PRIVATE_KEY:
+        required: false
+      FABER_APP_ID:
+        required: false
+      FABER_APP_PRIVATE_KEY:
+        required: false
       AGENT_TOKEN:
+        required: false
+      SHIPYARD_LLM_ENV:
+        required: false
+      LLM_ENV:
         required: false
 
 jobs:
   agent:
-    runs-on: [self-hosted, faber-agent]
-    concurrency:
-      group: agent-${{ github.repository }}-issue-${{ inputs.issue }}
-      cancel-in-progress: false
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          repository: faberlang/.github
-          path: _org_tools
-          fetch-depth: 1
-      - name: Prepare checkout
-        env:
-          GH_TOKEN: ${{ secrets.AGENT_TOKEN || github.token }}
-        run: |
-          set -euo pipefail
-          export GIT_TERMINAL_PROMPT=0
-          : "${LANE_DIR:?this runner is not a lane}"
-          tools="$GITHUB_WORKSPACE/_org_tools/scripts"
-          export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
-          export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
-          mkdir -p "$LANE_DIR/repos"
-          repo=$(bash "$tools/lane/prepare" "main")
-          git -C "$repo" remote set-url origin "https://github.com/${{ github.repository }}.git"
-          { echo "ORG_TOOLS=$tools"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
-      - name: Expose prebuilt faber (non-radix repos)
-        if: github.repository != 'faberlang/radix'
-        run: |
-          set -euo pipefail
-          cur="/Volumes/Lanes/vivi/cache/faber-builds/lean/current"
-          if [ -d "$cur" ]; then
-            d=$(cd "$cur" && pwd -P)
-            if [ -f "$d/ok" ] && [ -x "$d/faber" ]; then
-              echo "FABER_BIN=$d/faber" >> "$GITHUB_ENV"
-              echo "$d" >> "$GITHUB_PATH"
-              ver=$("$d/faber" --version 2>&1 | sed -n '1p' || true)
-              echo "faber: $d/faber (${ver:-unknown})"
-            else
-              echo "faber: $d is incomplete (missing ok or executable faber); skipping"
-            fi
-          fi
-      - name: Run the agent
-        working-directory: ${{ env.REPO_DIR }}
-        env:
-          ISSUE: ${{ inputs.issue }}
-          AGENT: ${{ inputs.agent }}
-          ROUND: ${{ inputs.round }}
-          FEEDBACK: ${{ inputs.feedback }}
-          BRANCH_IN: ${{ inputs.branch }}
-          MODE: ${{ inputs.mode }}
-          REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ secrets.AGENT_TOKEN || github.token }}
-          DISPATCH_CI: ${{ secrets.AGENT_TOKEN == '' && '1' || '0' }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          export AGENT="${AGENT#agent:}"
-          export GIT_TERMINAL_PROMPT=0
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
-          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
-          bash "$ORG_TOOLS/agent/run-agent"
+    uses: ianzepp/shipyard/.github/workflows/shipyard-agent.yml@main
+    with:
+      issue: ${{ inputs.issue }}
+      agent: ${{ inputs.agent }}
+      round: ${{ inputs.round }}
+      feedback: ${{ inputs.feedback }}
+      branch: ${{ inputs.branch }}
+      mode: ${{ inputs.mode }}
+      runs_on: '["self-hosted", "faber-agent"]'
+      shipyard_ref: ${{ inputs.shipyard_ref }}
+    secrets:
+      APP_ID: ${{ secrets.APP_ID || secrets.FABER_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY || secrets.FABER_APP_PRIVATE_KEY }}
+      AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
+      SHIPYARD_LLM_ENV: ${{ secrets.SHIPYARD_LLM_ENV }}
+      LLM_ENV: ${{ secrets.LLM_ENV }}
