@@ -9,7 +9,7 @@
     "failed_pr_route": {
       "type": "string",
       "enum": ["none", "judge", "cto", "plan", "ready", "park"],
-      "description": "When .triage/failed-prs.md shows a closed/failed PR for this issue: use 'park' if the issue already went through Judge or CTO before (needs:human); 'judge' if the PR failed due to a reviewer/scope disagreement; 'cto' if the PR hit a technical/architectural blocker or ambiguity; 'plan' if the spec needs clarification or splitting; 'ready' if the failure was transient/already resolved; 'none' if there is no failed PR."
+      "description": "When .triage/failed-prs.md shows a closed/failed PR for this issue: use 'park' if the issue already went through Judge or CTO before (needs:human); 'judge' if the PR failed due to a reviewer/scope disagreement; 'cto' if the PR hit a technical/architectural blocker or ambiguity; 'plan' if the spec needs clarification; 'ready' if the failure was transient/already resolved; 'none' if there is no failed PR."
     },
     "done_on_main": {
       "type": "string", "enum": ["yes", "partly", "no"],
@@ -21,17 +21,17 @@
     "language_change": {"type": "boolean", "description": "True when it needs a change to the Faber language itself (syntax, semantics, visibility, surface design); false for compiler, lowering, backend, runtime, test or tooling work. For an issue labelled language:ruled the ruled change is approved: answer about the change itself as usual, and put any language question the ruling does not answer in operator_question."},
     "ask_clear": {"type": "boolean", "description": "Is it clear WHAT is wanted (the outcome and how to tell it is met)?"},
     "how_clear": {"type": "boolean", "description": "Is it clear HOW to build it, well enough that an agent can follow without a design pass?"},
-    "one_job": {"type": "boolean", "description": "Is the remaining work one agent job (about 30 minutes, one pull request that merges alone)? False when it bundles independent features or needs ordered steps."},
+    "one_job": {"type": "boolean", "description": "Informational estimate: can the remaining work finish in one ~30-minute PR? Does not route to plan or trigger splitting."},
     "size": {
       "type": "string",
       "enum": ["s", "m", "l", "xl"],
-      "description": "Estimated implementation/fix effort: s (can implement/fix in < 5 mins), m (can implement/fix in < 30 mins), l (takes several hours or needs to be split over multiple sessions), xl (anything bigger than l)."
+      "description": "Estimated implementation/fix effort: s (< 5 mins), m (< 30 mins), l (multi-step / > 30 mins), xl (large multi-area work). Informational only."
     },
     "prerequisites": {"type": "array", "items": {"type": "integer"}, "description": "Open issue numbers that must land before this one can (an ordering, not a mere relation). Empty when none."},
     "operator_question": {"type": "string", "description": "A decision only the operator can make before anything else can happen (a ruling, a policy trade-off, a baseline to choose, what the issue even wants), written as a question with the options and your recommendation. Empty when there is none. Uncertainty you could resolve by reading or by the case results is not an operator question. One line each for the question, the options and the recommendation."},
     "tree_check": {"type": "string", "description": "What you verified in the live tree and its history, one bullet per fact: path, symbol, refusal, case result or SHA. At most six bullets."},
     "cross_check": {"type": "string", "description": "Duplicates, successors, contradictions and overlapping open issues, one line each by number; or none found."},
-    "scope_note": {"type": "string", "description": "When it will be worked: what already landed (SHAs) and exactly what remains, written as an instruction to the agent; for a split or a design pass, the directive (the parts, or the question the plan must settle). Empty otherwise. Terse: one-line bullets, no prose."},
+    "scope_note": {"type": "string", "description": "When it will be worked: what already landed (SHAs) and exactly what remains, or the spec question the plan must settle. Never instruct the agent or planner to split the issue into sub-jobs or partial PRs. Empty otherwise. Terse: one-line bullets, no prose."},
     "refs": {"type": "string", "description": "For done or superseded: the landing SHAs and/or successor issues. Empty otherwise."},
     "priority": {
       "type": "string",

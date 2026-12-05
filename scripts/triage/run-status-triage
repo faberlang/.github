@@ -424,7 +424,7 @@ answer terse (operator 11-25: air traffic control, not a book): fields and one-l
    ruling, or its motivating case is a sweep artifact (check_only, no main).
 3. Does it need a change to the Faber language itself (syntax, semantics, visibility)?
 4. Is it clear WHAT is wanted? 5. Is it clear HOW to build it, without a design pass?
-6. Is the remaining work one agent job (about 30 minutes, one pull request that merges alone)?
+6. Is the remaining work one agent job (informational only — `plan` no longer splits issues)?
 7. Must other open issues land first? (an ordering, by number; not a mere relation)
 8. Is there a decision only the operator can make before anything else happens (a ruling, a
    policy trade-off, a baseline to choose)? Write it as a question with the options and your
@@ -440,16 +440,17 @@ answer terse (operator 11-25: air traffic control, not a book): fields and one-l
    - If `Failed PR / bounce AFTER prior Judge or CTO: yes`: set `failed_pr_route: "park"` (escalates to `status:parked` + `needs:human`).
    - If an unadjudicated failed PR hit a reviewer/scope disagreement: set `failed_pr_route: "judge"` (routes to `needs:judge`).
    - If an unadjudicated failed PR hit a technical/architectural blocker or ambiguity: set `failed_pr_route: "cto"` (routes to `needs:cto`).
-   - If the spec itself is unclear or needs splitting: set `failed_pr_route: "plan"`.
+   - If the spec itself is unclear or needs clarification: set `failed_pr_route: "plan"`.
    - If the failure was purely transient or already unblocked on main: set `failed_pr_route: "ready"`.
 
 The bucket then follows by rule: done -> closed as completed; premise gone -> closed as not
 planned; failed PR after prior Judge/CTO -> parked (`needs:human`); failed PR review dispute ->
 `judge` (`needs:judge`); failed PR technical blocker -> `cto` (`needs:cto`); language -> `language`;
-an operator question or an unclear ask -> parked (`needs:human`); more than one job or an unclear
-how -> `plan`; else `ready` (after its prerequisites). So answer what is true, not what bucket you prefer. For ready or plan, write scope_note as the
-instruction the next agent or planner needs (what landed, what remains; or how to split). Report
-only what you verified; cite paths and SHAs.
+an operator question or an unclear ask -> parked (`needs:human`); an unclear how -> `plan`; else
+`ready` (after its prerequisites). So answer what is true, not what bucket you prefer. For ready or
+plan, write scope_note as what already landed (SHAs) and what remains (never instruct the agent or
+planner to split the issue into smaller sub-jobs or partial PRs). Report only what you verified;
+cite paths and SHAs.
 
 {issue_md}
 """
