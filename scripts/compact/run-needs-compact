@@ -8,9 +8,10 @@ verdicts, CTO opinions, language reviews, triage records, and bounce/park notes)
 native dependencies, linked merged/closed PRs, and the checked-out `main` repository via
 `pi-json --role compact`.
 
-Creates a clean, standalone replacement issue labeled `needs:human` (plus carried-over
-priority/domain/language labels, never `status:pick`/`status:ready`/`status:auto`), re-wires
-parent sub-issue and open dependency edges before closing the original as `not_planned` with a
+Creates a clean, standalone replacement issue carrying forward the original issue's labels
+(stripping transient/retired labels such as `needs:compact`, `status:claimed`, `status:split`,
+`size:*`, and `radix-*`, without forcing `needs:human`), re-wires parent sub-issue and open
+dependency edges before applying carried labels, and closes the original as `not_planned` with a
 `<!-- compacted-into: #<new> -->` marker.
 
 Env: REPO, ISSUE, GH_TOKEN, RUN_ID, RUN_URL, ORG_TOOLS, optional ACTOR, EVENT_NAME, TRIGGER_LABEL, GH_READ_TOKEN, MODELS_TOML.
@@ -47,8 +48,30 @@ SKIP_LABELS = {
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
 }
 AUTO_COMPACT_SKIP_LABELS = {"nightly-red", "build-red", "faber-public-red"}
-STRIP_PREFIXES = ("status:", "needs:", "agent:", "size:", "radix-", "peer:", "verify:")
-STRIP_EXACT = {"peer", "blocked-on", "audited", "needs-human"}
+STRIP_PREFIXES = ("size:", "radix-", "peer:", "verify:")
+STRIP_EXACT = {
+    LABEL,
+    "status:claimed",
+    "status:split",
+    "status:plan-review",
+    "status:releasing",
+    "peer",
+    "blocked-on",
+    "audited",
+}
+KEEP_AGENT_TIERS = {"agent:t0", "agent:t1", "agent:t2"}
+HOLD_LABELS = {HUMAN_LABEL, "status:parked"}
+ACTIVE_WORKFLOW_LABELS = {
+    "status:pick",
+    "status:ready",
+    "status:auto",
+    "status:triage",
+    "status:plan",
+    "needs:cto",
+    "needs:judge",
+    "needs:cuda",
+    "needs:metal",
+}
 CLOSE_DROP_LABELS = (
     LABEL, "status:pick", "status:ready", "status:auto", "status:claimed", "status:triage",
     "status:plan", "status:plan-review", "status:parked",
@@ -158,11 +181,22 @@ def has_open_sub_issues(iss: dict) -> bool:
 
 
 def select_replacement_labels(orig_labels: list[str]) -> list[str]:
-    """Carry over domain, priority, and language labels; strip lifecycle/sizing/crate labels; always include needs:human."""
-    kept: list[str] = ["needs:human"]
-    seen = {"needs:human"}
-    for lb in orig_labels:
+    """Carry over the original issue's labels without forcing needs:human; strip transient/retired labels.
+
+    When `needs:human` (or legacy `needs-human`) or `status:parked` is present, strip active
+    workflow/dispatch labels so holding gates cannot be bypassed or cause a status-pick thrash loop.
+    Concrete `agent:*` model pins are stripped while tier labels (`agent:t0`/`t1`/`t2`) are kept.
+    """
+    normalized = [HUMAN_LABEL if raw == "needs-human" else raw for raw in orig_labels]
+    held = bool(HOLD_LABELS.intersection(normalized))
+    kept: list[str] = []
+    seen: set[str] = set()
+    for lb in normalized:
         if lb in seen or lb in STRIP_EXACT or lb.startswith(STRIP_PREFIXES):
+            continue
+        if lb.startswith("agent:") and lb not in KEEP_AGENT_TIERS:
+            continue
+        if held and lb in ACTIVE_WORKFLOW_LABELS:
             continue
         kept.append(lb)
         seen.add(lb)
@@ -552,7 +586,7 @@ def main() -> int:
 You have read-only tools (`read`, `grep`, `find`, `ls`) in `{REPO}` checked out at `main` (`{sha_main}`).
 
 # Why we are compacting this issue
-Issue #{ISSUE} has accumulated comments, partial landings, retries, rulings, or pipeline baggage. We are replacing it with ONE clean, self-contained replacement issue (which will be labeled `needs:human` for operator review) so a human or future agent can immediately understand the exact remaining problem without reading the old thread.
+Issue #{ISSUE} has accumulated comments, partial landings, retries, rulings, or pipeline baggage. We are replacing it with ONE clean, self-contained replacement issue (carrying forward its existing workflow/domain labels) so a human or future agent can immediately understand the exact remaining problem without reading the old thread.
 
 # Your mandate
 1. Read the original issue, its parent issue (if any — **never drop inherited scope or specs from a split parent**), all comments (rulings, Judge verdicts, CTO opinions, language reviews, triage records, bounces/parks), dependencies, and linked PRs.
@@ -566,7 +600,7 @@ Issue #{ISSUE} has accumulated comments, partial landings, retries, rulings, or 
      - `### Binding Decisions & Starting Material` — all settled operator rulings (preserve key terms accurately; verbatim rulings are also appended automatically if needed), CTO decisions, Judge verdicts (both **Must fix** and **Settled — do not reopen**), and any recoverable closed PR head (`git fetch origin pull/<N>/head`, commit SHA) when useful.
      - `### Pitfalls & Prior Failures` — concrete bugs, CI/static-gate traps, or lane limitations encountered before (concise bullets, no raw log dumps).
      - `### Done When` — crisp `- [ ]` checklist of the actual remaining acceptance criteria and exact targeted verification commands.
-     - `### Open Human Decision` — either state the exact remaining decision(s) the operator must make (with options & recommendation), OR write `None — ...` if all decisions are already settled and it is ready to promote.
+     - `### Open Human Decision` — include only if operator input is still required (state the exact remaining decision(s) with options & recommendation); omit this section if all decisions are already settled.
 
 Be thorough, accurate, and concise. Never invent file paths, line numbers, or test results.
 
@@ -657,65 +691,116 @@ Dependencies:
 
         fresh_rulings = [c for c in fresh_comments if is_human_ruling_comment(c)]
         fresh_parent = fetch_parent(is_public)
-        fresh_blocked_by = fetch_dependencies("blocked_by", is_public, required=False)
+        fresh_blocked_by = fetch_dependencies("blocked_by", is_public, required=True)
         fresh_blocking = fetch_dependencies("blocking", is_public, required=True)
 
         new_labels = select_replacement_labels([lb["name"] for lb in (fresh_iss.get("labels") or [])])
         new_body = compose_replacement_body(ISSUE, sha_main, RUN_URL, new_body_raw, fresh_rulings)
+        assignees = [a["login"] for a in (fresh_iss.get("assignees") or []) if a.get("login")]
 
-        payload = json.dumps({"title": new_title, "body": new_body, "labels": new_labels})
+        # Create unlabeled first so event-driven workflows and status-pick cannot fire
+        # before parent and dependency edges are wired onto the replacement issue.
+        create_body: dict = {"title": new_title, "body": new_body}
+        if assignees:
+            create_body["assignees"] = assignees
+        payload = json.dumps(create_body)
         created = gh_json("api", f"repos/{REPO}/issues", "-X", "POST", "--input", "-", inp=payload)
         new_num = int(created["number"])
         new_id = int(created["id"])
         print(f"created replacement issue {REPO}#{new_num} (id={new_id}) for #{ISSUE}")
 
-        # Re-wire parent and open same-repo dependencies BEFORE closing the original issue.
-        if fresh_parent and fresh_parent.get("state") == "open" and is_same_repo(fresh_parent):
-            wire_sub_issue(int(fresh_parent["number"]), new_id)
-        for dep in fresh_blocked_by:
-            if dep.get("state") == "open" and dep.get("id"):
-                wire_blocked_by(new_num, int(dep["id"]))
+        # Re-wire parent and open same-repo dependencies BEFORE closing the original or applying carried labels.
+        unwired_edges: list[str] = []
+        if fresh_parent and fresh_parent.get("state") == "open":
+            if not is_same_repo(fresh_parent):
+                unwired_edges.append(f"parent {fresh_parent.get('repository_url', '?')}#{fresh_parent.get('number', '?')} (cross-repo)")
+            elif not wire_sub_issue(int(fresh_parent["number"]), new_id):
+                unwired_edges.append(f"parent #{fresh_parent.get('number', '?')}")
 
-        unwired_blocking: list[str] = []
+        for dep in fresh_blocked_by:
+            if dep.get("state") != "open":
+                continue
+            if not is_same_repo(dep):
+                unwired_edges.append(f"blocked_by {dep.get('repository_url', '?')}#{dep.get('number', '?')} (cross-repo)")
+                continue
+            if not dep.get("id") or not wire_blocked_by(new_num, int(dep["id"])):
+                unwired_edges.append(f"blocked_by #{dep.get('number', '?')}")
+
         for dep in fresh_blocking:
             if dep.get("state") != "open":
                 continue
             if not is_same_repo(dep):
-                unwired_blocking.append(f"{dep.get('repository_url', '?')}#{dep.get('number', '?')} (cross-repo)")
+                unwired_edges.append(f"blocking {dep.get('repository_url', '?')}#{dep.get('number', '?')} (cross-repo)")
                 continue
             if not dep.get("number") or not wire_blocked_by(int(dep["number"]), new_id):
-                unwired_blocking.append(f"#{dep.get('number', '?')}")
+                unwired_edges.append(f"blocking #{dep.get('number', '?')}")
 
         # Always post `<!-- compacted-into: #new_num -->` so retries never create duplicates.
-        if unwired_blocking:
+        if unwired_edges:
+            # Park the replacement so needs-ceo / schedulers do not route it while #ISSUE stays open.
+            gh(
+                "api",
+                f"repos/{REPO}/issues/{new_num}/labels",
+                "-X",
+                "POST",
+                "--input",
+                "-",
+                inp=json.dumps({"labels": ["status:parked", HUMAN_LABEL]}),
+            )
             warn_note = (
                 f"<!-- compacted-into: #{new_num} -->\n"
-                f"**Compaction partially complete:** created replacement #{new_num}, but kept #{ISSUE} **open** "
-                f"because these open downstream `blocking` edges could not be re-wired: {', '.join(unwired_blocking)}. "
+                f"**Compaction partially complete:** created replacement #{new_num} (parked with `status:parked`, `needs:human`), "
+                f"but kept #{ISSUE} **open** because these open graph edges could not be re-wired: {', '.join(unwired_edges)}. "
                 f"Re-wire them manually onto #{new_num}, then close #{ISSUE} ([run]({RUN_URL}))."
             )
             gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f", f"body={warn_note}")
+            # Park #ISSUE BEFORE removing needs:compact so unlabeled triggers / status-pick cannot fire.
+            park_missing = [lb for lb in ("status:parked", HUMAN_LABEL) if lb not in fresh_labels]
+            if park_missing:
+                gh(
+                    "api",
+                    f"repos/{REPO}/issues/{ISSUE}/labels",
+                    "-X",
+                    "POST",
+                    "--input",
+                    "-",
+                    inp=json.dumps({"labels": park_missing}),
+                )
             cleanup_compact_label(fresh_labels)
-            if "needs:human" not in fresh_labels:
-                gh("api", f"repos/{REPO}/issues/{ISSUE}/labels", "-f", "labels[]=needs:human")
-            print(f"::error title=Needs Compact unwired blockers::{unwired_blocking}", file=sys.stderr)
+            print(f"::error title=Needs Compact unwired edges::{unwired_edges}", file=sys.stderr)
             return 2
 
+        # Record compaction marker and close #ISSUE BEFORE labeling #new_num so retries never
+        # duplicate #new_num, closed #ISSUE cannot fire unlabeled triggers, and workflows triggered
+        # on #new_num (e.g. status:triage) do not see #ISSUE as an open duplicate.
         close_note = (
             f"<!-- compacted-into: #{new_num} -->\n"
             f"Superseded by #{new_num} (compacted synthesis of remaining work, live-tree state at `{sha_main}`, "
             f"and binding decisions · [run]({RUN_URL}))."
         )
         gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f", f"body={close_note}")
+        gh("api", f"repos/{REPO}/issues/{ISSUE}", "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=not_planned")
+
+        if new_labels:
+            gh(
+                "api",
+                f"repos/{REPO}/issues/{new_num}/labels",
+                "-X",
+                "POST",
+                "--input",
+                "-",
+                inp=json.dumps({"labels": new_labels}),
+            )
+
         for drop_lb in CLOSE_DROP_LABELS:
             if drop_lb in fresh_labels:
                 delete_label(ISSUE, drop_lb)
-        gh("api", f"repos/{REPO}/issues/{ISSUE}", "-X", "PATCH", "-f", "state=closed", "-f", "state_reason=not_planned")
 
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
+            lbl_str = ", ".join(f"`{lb}`" for lb in new_labels) or "no labels"
             with open(summary, "a") as sf:
-                sf.write(f"**Needs Compact #{ISSUE}:** created #{new_num} (`needs:human`) and closed #{ISSUE} as superseded.\n")
+                sf.write(f"**Needs Compact #{ISSUE}:** created #{new_num} ({lbl_str}) and closed #{ISSUE} as superseded.\n")
     return 0
 
 
