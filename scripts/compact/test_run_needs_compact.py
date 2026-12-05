@@ -34,14 +34,32 @@ class RunNeedsCompactTests(unittest.TestCase):
         self.mod.ORG_TOOLS = HERE.parent
         self.mod._PERM_CACHE.clear()
 
-    def test_select_replacement_labels_strips_lifecycle_and_keeps_domain_and_language(self):
+    def test_select_replacement_labels_carries_forward_and_strips_only_transient_or_retired(self):
+        # Non-needs:human issue: must NOT inject needs:human; carries status/needs/agent-tier/domain labels;
+        # strips concrete agent model pins and transient/retired labels.
         orig = [
-            "status:parked", "status:pick", "status:auto", "needs:compact", "needs:cto", "needs-human",
-            "agent:t1", "size:l", "radix-semantic", "peer:codex", "verify:cuda", "blocked-on", "audited",
+            "needs:compact", "status:claimed", "status:split", "status:plan-review", "status:releasing",
+            "status:pick", "status:auto", "needs:cto", "agent:t1", "agent:terra", "agent:default",
+            "size:l", "radix-semantic", "peer", "peer:codex", "verify:cuda", "blocked-on", "audited",
             "priority:p1", "language", "language:ruled", "faber", "lib",
         ]
         got = self.mod.select_replacement_labels(orig)
-        self.assertEqual(got, ["needs:human", "priority:p1", "language", "language:ruled", "faber", "lib"])
+        self.assertEqual(
+            got,
+            ["status:pick", "status:auto", "needs:cto", "agent:t1", "priority:p1", "language", "language:ruled", "faber", "lib"],
+        )
+        self.assertNotIn("needs:human", got)
+
+        # Issue with needs:human (or legacy needs-human) / status:parked: preserves hold labels without
+        # duplicates AND strips active workflow/dispatch labels so hold gates cannot be bypassed.
+        got_human = self.mod.select_replacement_labels([
+            "needs:compact", "status:pick", "status:triage", "needs:cto", "needs:cuda",
+            "status:parked", "needs-human", "needs:human", "agent:t1", "priority:p1",
+        ])
+        self.assertEqual(got_human, ["status:parked", "needs:human", "agent:t1", "priority:p1"])
+
+        # Only needs:compact -> empty list.
+        self.assertEqual(self.mod.select_replacement_labels(["needs:compact"]), [])
 
     def test_unwrap_pi_json_output_handles_envelope_and_clamps_title(self):
         env = {
@@ -170,14 +188,22 @@ class RunNeedsCompactTests(unittest.TestCase):
         parent_idx = next(i for i, (a, _) in enumerate(calls) if a[:2] == ("api", "repos/faberlang/radix/issues/8822/sub_issues"))
         new_blocked_idx = next(i for i, (a, _) in enumerate(calls) if a[:2] == ("api", "repos/faberlang/radix/issues/10250/dependencies/blocked_by"))
         down_blocked_idx = next(i for i, (a, _) in enumerate(calls) if a[:2] == ("api", "repos/faberlang/radix/issues/10107/dependencies/blocked_by"))
+        close_note_idx = next(i for i, (a, _) in enumerate(calls) if a[:2] == ("api", "repos/faberlang/radix/issues/10108/comments") and any("<!-- compacted-into: #10250 -->" in x for x in a))
         close_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues/10108", "-X", "PATCH"))
+        labels_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues/10250/labels", "-X", "POST"))
+        drop_idx = next(i for i, (a, _) in enumerate(calls) if a[:2] == ("api", "-X") and "DELETE" in a and "issues/10108/labels/" in a[-1])
         self.assertLess(create_idx, parent_idx)
-        self.assertLess(parent_idx, close_idx)
-        self.assertLess(new_blocked_idx, close_idx)
-        self.assertLess(down_blocked_idx, close_idx)
+        self.assertLess(parent_idx, close_note_idx)
+        self.assertLess(new_blocked_idx, close_note_idx)
+        self.assertLess(down_blocked_idx, close_note_idx)
+        self.assertLess(close_note_idx, close_idx)
+        self.assertLess(close_idx, labels_idx)
+        self.assertLess(close_idx, drop_idx)
         created_payload = json.loads(calls[create_idx][1])
-        self.assertEqual(created_payload["labels"], ["needs:human", "priority:p1", "faber", "lib"])
+        self.assertNotIn("labels", created_payload)
         self.assertIn("<!-- compacted-from: #10108 run:99999 -->", created_payload["body"])
+        labels_payload = json.loads(calls[labels_idx][1])
+        self.assertEqual(labels_payload["labels"], ["needs:human", "status:parked", "priority:p1", "faber", "lib"])
 
     def test_main_refuses_to_close_original_on_cross_repo_blocking_dep(self):
         calls = []
@@ -231,8 +257,77 @@ class RunNeedsCompactTests(unittest.TestCase):
         # Must NOT touch radix#42 and must NOT close #10108
         self.assertFalse(any("issues/42/" in " ".join(a) for a, _ in calls))
         self.assertFalse(any(a[:4] == ("api", "repos/faberlang/radix/issues/10108", "-X", "PATCH") for a, _ in calls))
+        # Replacement must be parked with status:parked + needs:human so CEO cannot route it
+        new_lbl_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues/10251/labels", "-X", "POST"))
+        self.assertEqual(json.loads(calls[new_lbl_idx][1])["labels"], ["status:parked", "needs:human"])
+        # Original must be parked BEFORE needs:compact is deleted
+        park_orig_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues/10108/labels", "-X", "POST"))
+        del_compact_idx = next(i for i, (a, _) in enumerate(calls) if "DELETE" in a and "needs%3Acompact" in a[-1])
+        self.assertLess(park_orig_idx, del_compact_idx)
+        self.assertEqual(json.loads(calls[park_orig_idx][1])["labels"], ["status:parked"])
         # Must still record <!-- compacted-into: #10251 --> so retries don't duplicate
         self.assertTrue(any("<!-- compacted-into: #10251 -->" in " ".join(a) for a, _ in calls))
+
+    def test_main_aborts_on_unwired_blocked_by_or_parent_edge(self):
+        for case in ("blocked_by_cross_repo", "parent_wire_fail"):
+            calls = []
+            issue_obj = {
+                "number": 10108, "id": 910108, "state": "open", "title": "Active pick issue",
+                "body": "Body", "labels": [{"name": "needs:compact"}, {"name": "status:pick"}],
+                "assignees": [], "sub_issues_summary": {"total": 0, "completed": 0},
+                "user": {"login": "ianzepp"}, "author_association": "OWNER",
+            }
+            parent_obj = {
+                "number": 8822, "id": 908822, "state": "open", "title": "Parent epic",
+                "repository_url": "https://api.github.com/repos/faberlang/radix",
+                "labels": [], "user": {"login": "ianzepp"}, "author_association": "OWNER",
+            }
+            cross_blocker = {
+                "number": 77, "id": 777077, "state": "open", "title": "Cross-repo blocker",
+                "repository_url": "https://api.github.com/repos/faberlang/gradus",
+                "user": {"login": "ianzepp"}, "author_association": "OWNER",
+            }
+
+            def fake_gh(*args, check=True, inp=None):
+                calls.append((args, inp))
+                if args == ("api", "repos/faberlang/radix"):
+                    return json.dumps({"private": True})
+                if args == ("api", "repos/faberlang/radix/issues/10108"):
+                    return json.dumps(issue_obj)
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                    return json.dumps([[]])
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/comments"):
+                    return json.dumps([[]])
+                if args == ("api", "repos/faberlang/radix/issues/10108/parent"):
+                    return json.dumps(parent_obj) if case == "parent_wire_fail" else ""
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocked_by"):
+                    return json.dumps([[cross_blocker]]) if case == "blocked_by_cross_repo" else json.dumps([[]])
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocking"):
+                    return json.dumps([[]])
+                if args[0] == "api" and "pulls?state=all" in args[1]:
+                    return json.dumps([])
+                if args[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST"):
+                    return json.dumps({"number": 10252, "id": 910252})
+                if args[:2] == ("api", "repos/faberlang/radix/issues/8822/sub_issues"):
+                    raise RuntimeError("500 parent wire failed")
+                return "{}"
+
+            def fake_run(cmd, **kw):
+                Path(cmd[-1]).write_text(json.dumps({
+                    "structured_output": {"title": "Replacement title here", "body": "x" * 250},
+                }))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(self.mod, "flow_enabled", return_value=True), \
+                 mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+                 mock.patch.object(self.mod.subprocess, "check_output", return_value="b8a6eb0981\n"), \
+                 mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+                rc = self.mod.main()
+
+            self.assertEqual(rc, 2, case)
+            self.assertFalse(any(a[:4] == ("api", "repos/faberlang/radix/issues/10108", "-X", "PATCH") for a, _ in calls), case)
+            new_lbl_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues/10252/labels", "-X", "POST"))
+            self.assertEqual(json.loads(calls[new_lbl_idx][1])["labels"], ["status:parked", "needs:human"], case)
 
     def test_main_skips_when_open_pr_or_open_sub_issues_exist(self):
         for case in ("open_pr", "open_sub"):
@@ -385,12 +480,66 @@ class RunNeedsCompactTests(unittest.TestCase):
             rc = self.mod.main()
 
         self.assertEqual(rc, 0)
-        create_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST"))
-        created_payload = json.loads(calls[create_idx][1])
-        self.assertEqual(created_payload["labels"], ["needs:human", "priority:p1"])
+        labels_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues/10260/labels", "-X", "POST"))
+        labels_payload = json.loads(calls[labels_idx][1])
+        self.assertEqual(labels_payload["labels"], ["needs:human", "status:parked", "priority:p1"])
         # Original closed, never tries to delete absent needs:compact label
         self.assertTrue(any(a[:4] == ("api", "repos/faberlang/radix/issues/10108", "-X", "PATCH") for a, _ in calls))
         self.assertFalse(any("needs%3Acompact" in " ".join(a) for a, _ in calls))
+
+    def test_manual_compact_without_needs_human_preserves_workflow_labels_only(self):
+        self.mod.TRIGGER_LABEL = "needs:compact"
+        calls = []
+        issue_obj = {
+            "number": 10108, "id": 910108, "state": "open", "title": "Active pick issue",
+            "body": "Body",
+            "labels": [
+                {"name": "needs:compact"}, {"name": "status:pick"}, {"name": "status:claimed"},
+                {"name": "agent:t1"}, {"name": "priority:p1"}, {"name": "faber"},
+            ],
+            "assignees": [], "comments": 3, "sub_issues_summary": {"total": 0, "completed": 0},
+            "user": {"login": "ianzepp"}, "author_association": "OWNER",
+        }
+
+        def fake_gh(*args, check=True, inp=None):
+            calls.append((args, inp))
+            if args == ("api", "repos/faberlang/radix"):
+                return json.dumps({"private": True})
+            if args == ("api", "repos/faberlang/radix/issues/10108"):
+                return json.dumps(issue_obj)
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                return json.dumps([[]])
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/comments"):
+                return json.dumps([[]])
+            if args == ("api", "repos/faberlang/radix/issues/10108/parent"):
+                return ""
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocked_by"):
+                return json.dumps([[]])
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocking"):
+                return json.dumps([[]])
+            if args[0] == "api" and "pulls?state=all" in args[1]:
+                return json.dumps([])
+            if args[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST"):
+                return json.dumps({"number": 10262, "id": 910262})
+            return "{}"
+
+        def fake_run(cmd, **kw):
+            Path(cmd[-1]).write_text(json.dumps({
+                "structured_output": {"title": "Clean compacted pick replacement", "body": "x" * 250},
+            }))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(self.mod, "flow_enabled", return_value=True), \
+             mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+             mock.patch.object(self.mod.subprocess, "check_output", return_value="b8a6eb0981\n"), \
+             mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+            rc = self.mod.main()
+
+        self.assertEqual(rc, 0)
+        labels_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues/10262/labels", "-X", "POST"))
+        labels_payload = json.loads(calls[labels_idx][1])
+        self.assertEqual(labels_payload["labels"], ["status:pick", "agent:t1", "priority:p1", "faber"])
+        self.assertNotIn("needs:human", labels_payload["labels"])
 
     def test_needs_human_auto_compact_skips_silently_on_assigned_open_pr_or_untrusted_public_comments(self):
         for case in ("assigned", "open_pr", "open_sub", "public_untrusted"):
@@ -541,7 +690,9 @@ class RunNeedsCompactTests(unittest.TestCase):
             rc = self.mod.main()
 
         self.assertEqual(rc, 0)
-        self.assertTrue(any(a[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST") for a, _ in calls))
+        create_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST"))
+        created_payload = json.loads(calls[create_idx][1])
+        self.assertEqual(created_payload.get("assignees"), ["ianzepp"])
 
     def test_needs_human_auto_compact_skips_partial_compaction_and_red_trackers(self):
         for case in ("already_compacted", "nightly_red"):
