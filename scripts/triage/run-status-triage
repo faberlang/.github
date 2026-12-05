@@ -307,6 +307,20 @@ def apply_verdict(
     return verdict
 
 
+PR_FOLLOWUP_RE = re.compile(r"<!--\s*pr-followup\s+pr:(\d+)\b")
+
+
+def open_followup_pr(body: str) -> int | None:
+    m = PR_FOLLOWUP_RE.search(body or "")
+    if not m:
+        return None
+    pr_num = int(m.group(1))
+    pr = gh_json("api", f"repos/{REPO}/pulls/{pr_num}", check=False)
+    if isinstance(pr, dict) and pr.get("state") == "open":
+        return pr_num
+    return None
+
+
 def main() -> int:
     if MODELS_TOML.exists():
         cfg = tomllib.loads(MODELS_TOML.read_text())
@@ -360,6 +374,12 @@ def main() -> int:
 
     if has_open_pr():
         print(f"skipping {REPO}#{ISSUE}: issue has an open PR")
+        return 0
+
+    src_pr = open_followup_pr(iss.get("body") or "")
+    if src_pr is not None:
+        print(f"skipping {REPO}#{ISSUE}: follow-up for open PR #{src_pr}; removing {LABEL} until PR closes")
+        remove_labels((LABEL,), existing)
         return 0
 
     work = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())

@@ -30,7 +30,16 @@ VERDICTS = ("ready", "plan", "judge", "cto", "close-completed", "close-not-plann
 # The Build faber lane's lean binary on this studio (built from main every 30 min, alternating studios;
 # a periodic run never compiles faber). The per-commit debug build this used to take retired 11-24.
 FABER = "/Volumes/Lanes/vivi/cache/faber-builds/lean/current/faber"
-CASE_RE = re.compile(r"(?:(?<![\w/.-])|/(?:blob|tree)/[\w.-]+/)(corpus/[\w./@+-]+?\.fab)\b")
+CASE_RE = re.compile(
+    r"(?:(?<![\w/.-])|/(?:blob|tree)/[\w.-]+/)((?:corpus/|(?:reference|behavior|product)/)[\w./@+-]+?\.fab)\b"
+)
+
+
+def extract_cited_cases(text, isfile=os.path.isfile):
+    """Extract repo-relative corpus/*.fab paths from issue text, resolving short suite-relative
+    forms (`reference/...`, `behavior/...`, `product/...`) under `corpus/`."""
+    norm = [c if c.startswith("corpus/") else f"corpus/{c}" for c in CASE_RE.findall(text or "")]
+    return [c for c in dict.fromkeys(norm) if isfile(c)]
 CASES_MAX, CASES_BUDGET_S, CASE_TIMEOUT_S = 12, 600, 180  # under the job's 45 min; above faber's own 120 s case timeout
 NON_ANSWERS = {"", "none", "n/a", "na", "no", "-", "none.", "no question"}
 TOP = r"(?:crates|corpus|corpus-suites|lib|scripta|runtime|grammar|locale|docs|performance|skills|packaging|\.github)"
@@ -173,7 +182,9 @@ def material(d):
             "failed_after_judge_or_cto": failed_after_judge_or_cto,
         }, f)
     # In the order the issue cites them (the body first), not alphabetically, when there are many.
-    paths = list(dict.fromkeys(p.rstrip(".,:;)`'\"").split(":")[0] for p in PATH_RE.findall(text)))[:60]
+    cited = extract_cited_cases(text)
+    raw_paths = [p.rstrip(".,:;)`'\"").split(":")[0] for p in PATH_RE.findall(text)]
+    paths = list(dict.fromkeys(raw_paths + cited))[:60]
     shas = list(dict.fromkeys(SHA_RE.findall(text)))[:30]
     out = ["# History of what the issue cites (main, newest first)", ""]
     for p in paths:
@@ -204,7 +215,7 @@ def material(d):
                 return True
             d_ = os.path.dirname(d_)
         return False
-    cited = [c for c in dict.fromkeys(CASE_RE.findall(text)) if os.path.isfile(c)]
+    # `cited` was already extracted and normalized above via extract_cited_cases(text).
     try:  # the build's own record of the commit it built
         rev = json.load(open(os.path.join(os.path.dirname(os.path.realpath(FABER)), "meta.json"))).get("sha", "")
     except (OSError, ValueError):
