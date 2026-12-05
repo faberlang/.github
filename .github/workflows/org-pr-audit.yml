@@ -7,65 +7,32 @@ on:
         required: false
         type: string
         default: "6"
+      shipyard_ref:
+        required: false
+        type: string
+        default: "main"
+    secrets:
+      APP_ID:
+        required: false
+      APP_PRIVATE_KEY:
+        required: false
+      AGENT_TOKEN:
+        required: false
+      SHIPYARD_LLM_ENV:
+        required: false
+      LLM_ENV:
+        required: false
 
 jobs:
   pr-audit:
-    runs-on: [self-hosted, faber-audit]
-    concurrency:
-      group: pr-audit-${{ github.repository }}
-      cancel-in-progress: false
-    timeout-minutes: 60
-    steps:
-      - name: Check App secrets
-        id: app-secrets
-        env:
-          APP_ID: ${{ secrets.FABER_APP_ID }}
-          APP_KEY: ${{ secrets.FABER_APP_PRIVATE_KEY }}
-        run: |
-          if [ -n "$APP_ID" ] && [ -n "$APP_KEY" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Mint GitHub App token
-        id: app-token
-        if: steps.app-secrets.outputs.available == 'true'
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.FABER_APP_ID }}
-          private-key: ${{ secrets.FABER_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-          permission-issues: write
-          permission-metadata: read
-          permission-pull-requests: write
-      - uses: actions/checkout@v4
-        with:
-          repository: faberlang/.github
-          path: _org_tools
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Prepare lane (main)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_FALLBACK_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          set -euo pipefail
-          : "${LANE_DIR:?this runner is not a lane}"
-          tools="$GITHUB_WORKSPACE/_org_tools/scripts"
-          if [ "$GITHUB_REPOSITORY" != "faberlang/radix" ] || [ ! -d "${LANE_REPO:-}/.git" ]; then
-            export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
-            export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
-          fi
-          mkdir -p "$LANE_DIR/repos"
-          repo=$(bash "$tools/lane/prepare" "main")
-          { echo "ORG_TOOLS=$tools"; echo "REPO_DIR=$repo"; echo "LIBRARY_HOME=$LANE_DIR/repos"; } >> "$GITHUB_ENV"
-      - name: Run post-merge PR audit
-        working-directory: ${{ env.REPO_DIR }}
-        env:
-          REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-          GH_READ_TOKEN: ${{ github.token }}
-          MAX_PRS: ${{ inputs.max_prs }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 "$ORG_TOOLS/audit/run-audit"
+    uses: ianzepp/shipyard/.github/workflows/shipyard-pr-audit.yml@main
+    with:
+      max_prs: ${{ inputs.max_prs }}
+      runs_on: '["self-hosted", "faber-audit"]'
+      shipyard_ref: ${{ inputs.shipyard_ref }}
+    secrets:
+      APP_ID: ${{ secrets.APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+      AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
+      SHIPYARD_LLM_ENV: ${{ secrets.SHIPYARD_LLM_ENV }}
+      LLM_ENV: ${{ secrets.LLM_ENV }}
