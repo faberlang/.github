@@ -44,7 +44,7 @@ REPORT_LABEL = "ceo-report"
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
 PROTECTED_LABELS = {
-    "needs:ceo", "ceo-report", "needs:release", "release",
+    "needs:ceo", "ceo-report", "needs:release", "release", "needs:compact",
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
 }
 FORBIDDEN_REMOVE_LABELS = {"language", "needs:human", "needs-human", "special"} | PROTECTED_LABELS
@@ -55,7 +55,7 @@ SPECIAL_PROGRESS_MARKER = "<!-- special-progress"
 PICK_EXCLUDED = {
     "status:parked", "status:plan", "status:plan-review", "status:triage",
     "status:claimed", "status:releasing", "status:bundled", "epic", "other-repo",
-    "needs:human", "needs-human", "needs:judge", "needs:cto", "needs:ceo", "ceo-report", "needs:release", "release",
+    "needs:human", "needs-human", "needs:judge", "needs:cto", "needs:ceo", "ceo-report", "needs:release", "release", "needs:compact",
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
 }
 

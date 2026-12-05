@@ -27,7 +27,7 @@ AUTO_PRIORITIES = {"priority:p0", "priority:p1"}
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
 TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
 SKIP_LABELS = {
-    "language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release",
+    "language", "epic", "other-repo", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release", "needs:compact",
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
 }
 HOLD_LABELS = {
