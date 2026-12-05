@@ -6,6 +6,10 @@ on:
       issue:
         required: true
         type: string
+      trigger_label:
+        required: false
+        default: ""
+        type: string
 
 jobs:
   compact:
@@ -53,6 +57,7 @@ jobs:
           ISSUE: ${{ inputs.issue }}
           ACTOR: ${{ github.actor }}
           EVENT_NAME: ${{ github.event_name }}
+          TRIGGER_LABEL: ${{ inputs.trigger_label }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_READ_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}

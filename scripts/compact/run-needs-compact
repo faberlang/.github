@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """run-needs-compact: event-driven issue compaction runner invoked by org-needs-compact.yml.
 
-Triggered immediately when `needs:compact` is applied to an open non-PR issue (or via
-workflow_dispatch). Reads the issue, its full comment thread (preserving rulings, Judge
+Triggered immediately when `needs:compact` is applied to an open non-PR issue, when `needs:human`
+is applied to an unassigned open non-PR issue with more than 5 comments, or via workflow_dispatch.
+Reads the issue, its full comment thread (preserving rulings, Judge
 verdicts, CTO opinions, language reviews, triage records, and bounce/park notes), parent issue,
 native dependencies, linked merged/closed PRs, and the checked-out `main` repository via
 `pi-json --role compact`.
@@ -12,7 +13,7 @@ priority/domain/language labels, never `status:pick`/`status:ready`/`status:auto
 parent sub-issue and open dependency edges before closing the original as `not_planned` with a
 `<!-- compacted-into: #<new> -->` marker.
 
-Env: REPO, ISSUE, GH_TOKEN, RUN_ID, RUN_URL, ORG_TOOLS, optional ACTOR, GH_READ_TOKEN, MODELS_TOML.
+Env: REPO, ISSUE, GH_TOKEN, RUN_ID, RUN_URL, ORG_TOOLS, optional ACTOR, EVENT_NAME, TRIGGER_LABEL, GH_READ_TOKEN, MODELS_TOML.
 """
 import json
 import os
@@ -28,11 +29,14 @@ REPO = os.environ.get("REPO", "faberlang/radix")
 ISSUE = int(os.environ.get("ISSUE", "0"))
 ACTOR = os.environ.get("ACTOR", "")
 EVENT_NAME = os.environ.get("EVENT_NAME", "issues")
+TRIGGER_LABEL = os.environ.get("TRIGGER_LABEL", "").strip()
 RUN_ID = os.environ.get("RUN_ID", "0")
 RUN_URL = os.environ.get("RUN_URL", "")
 ORG_TOOLS = Path(os.environ.get("ORG_TOOLS") or Path(__file__).resolve().parents[1])
 MODELS_TOML = Path(os.environ.get("MODELS_TOML", "/Volumes/Lanes/vivi/cache/models.toml"))
 LABEL = "needs:compact"
+HUMAN_LABEL = "needs:human"
+AUTO_COMPACT_MIN_COMMENTS = 6  # auto-compact on needs:human when comments > 5
 COMPACTED_INTO_RE = re.compile(r"<!--\s*compacted-into:\s*#(\d+)\s*-->")
 RULING_RE = re.compile(r"^\s*(?:#+\s*|\*\*)?Ruling\b", re.I)
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
@@ -40,6 +44,7 @@ TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
 SKIP_LABELS = {
     "epic", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release",
     "needs:corpus-lean", "needs:corpus-full", "corpus-report",
+    "nightly-red", "build-red", "faber-public-red",
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
 }
 STRIP_PREFIXES = ("status:", "needs:", "agent:", "size:", "radix-", "peer:", "verify:")
@@ -120,6 +125,11 @@ def delete_label(issue_num: int, lb: str) -> None:
         if "404" in str(e) or "Not Found" in str(e):
             return
         raise
+
+
+def cleanup_compact_label(labels: set[str]) -> None:
+    if LABEL in labels:
+        delete_label(ISSUE, LABEL)
 
 
 def issue_of(branch: str) -> int | None:
@@ -442,30 +452,48 @@ def main() -> int:
 
     orig_label_names = [lb["name"] for lb in (iss.get("labels") or [])]
     labels = set(orig_label_names)
-    if EVENT_NAME == "issues" and LABEL not in labels:
-        print(f"skipping {REPO}#{ISSUE}: {LABEL} not present")
+    is_human_trigger = False
+    if EVENT_NAME == "issues":
+        if TRIGGER_LABEL == HUMAN_LABEL:
+            if HUMAN_LABEL not in labels and LABEL not in labels:
+                print(f"skipping {REPO}#{ISSUE}: neither {HUMAN_LABEL} nor {LABEL} present")
+                return 0
+            is_human_trigger = LABEL not in labels
+        elif LABEL not in labels:
+            print(f"skipping {REPO}#{ISSUE}: {LABEL} not present")
+            return 0
+    if is_human_trigger and iss.get("assignees"):
+        print(f"skipping {REPO}#{ISSUE}: assigned issue on auto-compact ({HUMAN_LABEL})")
+        return 0
+    if is_human_trigger and int(iss.get("comments") or 0) < AUTO_COMPACT_MIN_COMMENTS:
+        print(
+            f"skipping {REPO}#{ISSUE}: {iss.get('comments', 0)} comments "
+            f"(need >= {AUTO_COMPACT_MIN_COMMENTS} for {HUMAN_LABEL} auto-compact)"
+        )
         return 0
     if is_public and not is_trusted(iss):
         print(f"skipping {REPO}#{ISSUE}: untrusted author on public repo")
-        delete_label(ISSUE, LABEL)
+        cleanup_compact_label(labels)
         return 0
     if labels & SKIP_LABELS:
         print(f"skipping {REPO}#{ISSUE}: protected tracking label present ({sorted(labels & SKIP_LABELS)})")
-        delete_label(ISSUE, LABEL)
+        cleanup_compact_label(labels)
         return 0
     if has_open_sub_issues(iss):
         print(f"skipping {REPO}#{ISSUE}: issue has open sub-issues; refusing to orphan children")
-        gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f",
-           "body=**Compaction skipped:** this issue has open sub-issues; close or compact its children instead of superseding the parent.")
-        delete_label(ISSUE, LABEL)
+        if not is_human_trigger:
+            gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f",
+               "body=**Compaction skipped:** this issue has open sub-issues; close or compact its children instead of superseding the parent.")
+        cleanup_compact_label(labels)
         return 0
 
     open_pr = find_open_pr(ISSUE)
     if open_pr is not None:
         print(f"skipping {REPO}#{ISSUE}: open PR #{open_pr} exists")
-        gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f",
-           f"body=**Compaction skipped:** open PR #{open_pr} is still attached to this issue. Close or merge it before compacting.")
-        delete_label(ISSUE, LABEL)
+        if not is_human_trigger:
+            gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f",
+               f"body=**Compaction skipped:** open PR #{open_pr} is still attached to this issue. Close or merge it before compacting.")
+        cleanup_compact_label(labels)
         return 0
 
     cm_pages = gh_json("api", "--paginate", "--slurp", f"repos/{REPO}/issues/{ISSUE}/comments") or []
@@ -473,10 +501,17 @@ def main() -> int:
     if is_public:
         raw_comments = [c for c in raw_comments if is_trusted(c)]
 
+    if is_human_trigger and len(raw_comments) < AUTO_COMPACT_MIN_COMMENTS:
+        print(
+            f"skipping {REPO}#{ISSUE}: {len(raw_comments)} trusted comments "
+            f"(need >= {AUTO_COMPACT_MIN_COMMENTS} for {HUMAN_LABEL} auto-compact)"
+        )
+        return 0
+
     existing = find_existing_compaction(raw_comments)
     if existing is not None:
         print(f"skipping {REPO}#{ISSUE}: already compacted into #{existing}")
-        delete_label(ISSUE, LABEL)
+        cleanup_compact_label(labels)
         return 0
 
     parent = fetch_parent(is_public)
@@ -588,16 +623,24 @@ Dependencies:
         if fresh_iss.get("state") != "open":
             print(f"skipping post-compact mutation on {REPO}#{ISSUE}: issue is now {fresh_iss.get('state')}")
             return 0
-        if EVENT_NAME == "issues" and LABEL not in fresh_labels:
-            print(f"skipping post-compact mutation on {REPO}#{ISSUE}: {LABEL} was removed while running")
-            return 0
+        if EVENT_NAME == "issues":
+            if is_human_trigger:
+                if HUMAN_LABEL not in fresh_labels and LABEL not in fresh_labels:
+                    print(f"skipping post-compact mutation on {REPO}#{ISSUE}: {HUMAN_LABEL} was removed while running")
+                    return 0
+                if fresh_iss.get("assignees") and LABEL not in fresh_labels:
+                    print(f"skipping post-compact mutation on {REPO}#{ISSUE}: issue was assigned while running")
+                    return 0
+            elif LABEL not in fresh_labels:
+                print(f"skipping post-compact mutation on {REPO}#{ISSUE}: {LABEL} was removed while running")
+                return 0
         if (fresh_labels & SKIP_LABELS) or has_open_sub_issues(fresh_iss):
             print(f"skipping post-compact mutation on {REPO}#{ISSUE}: protected label or open sub-issues appeared")
-            delete_label(ISSUE, LABEL)
+            cleanup_compact_label(fresh_labels)
             return 0
         if find_open_pr(ISSUE) is not None:
             print(f"skipping post-compact mutation on {REPO}#{ISSUE}: an open PR appeared while running")
-            delete_label(ISSUE, LABEL)
+            cleanup_compact_label(fresh_labels)
             return 0
 
         fresh_cm_pages = gh_json("api", "--paginate", "--slurp", f"repos/{REPO}/issues/{ISSUE}/comments") or []
@@ -607,7 +650,7 @@ Dependencies:
         already = find_existing_compaction(fresh_comments)
         if already is not None:
             print(f"skipping post-compact mutation on {REPO}#{ISSUE}: already compacted into #{already}")
-            delete_label(ISSUE, LABEL)
+            cleanup_compact_label(fresh_labels)
             return 0
 
         fresh_rulings = [c for c in fresh_comments if is_human_ruling_comment(c)]
@@ -650,7 +693,7 @@ Dependencies:
                 f"Re-wire them manually onto #{new_num}, then close #{ISSUE} ([run]({RUN_URL}))."
             )
             gh("api", f"repos/{REPO}/issues/{ISSUE}/comments", "-f", f"body={warn_note}")
-            delete_label(ISSUE, LABEL)
+            cleanup_compact_label(fresh_labels)
             if "needs:human" not in fresh_labels:
                 gh("api", f"repos/{REPO}/issues/{ISSUE}/labels", "-f", "labels[]=needs:human")
             print(f"::error title=Needs Compact unwired blockers::{unwired_blocking}", file=sys.stderr)

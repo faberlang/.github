@@ -28,6 +28,7 @@ class RunNeedsCompactTests(unittest.TestCase):
         self.mod.ISSUE = 10108
         self.mod.ACTOR = "ianzepp"
         self.mod.EVENT_NAME = "issues"
+        self.mod.TRIGGER_LABEL = ""
         self.mod.RUN_ID = "99999"
         self.mod.RUN_URL = "https://github.com/faberlang/radix/actions/runs/99999"
         self.mod.ORG_TOOLS = HERE.parent
@@ -305,6 +306,281 @@ class RunNeedsCompactTests(unittest.TestCase):
 
         self.assertEqual(rc, 0)
         self.assertEqual(created_calls, [])
+
+    def test_needs_human_auto_compact_skips_at_or_below_five_comments(self):
+        self.mod.TRIGGER_LABEL = "needs:human"
+        calls = []
+        issue_obj = {
+            "number": 10108, "id": 910108, "state": "open", "title": "Test issue title",
+            "body": "Body", "labels": [{"name": "needs:human"}, {"name": "status:parked"}],
+            "assignees": [], "comments": 5, "sub_issues_summary": {"total": 0, "completed": 0},
+            "user": {"login": "ianzepp"}, "author_association": "OWNER",
+        }
+
+        def fake_gh(*args, check=True, inp=None):
+            calls.append(args)
+            if args == ("api", "repos/faberlang/radix"):
+                return json.dumps({"private": True})
+            if args == ("api", "repos/faberlang/radix/issues/10108"):
+                return json.dumps(issue_obj)
+            return "{}"
+
+        with mock.patch.object(self.mod, "flow_enabled", return_value=True), \
+             mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+             mock.patch.object(self.mod.subprocess, "run") as run_mock:
+            rc = self.mod.main()
+
+        self.assertEqual(rc, 0)
+        run_mock.assert_not_called()
+        self.assertFalse(any("-X" in a and "DELETE" in a for a in calls))
+        self.assertFalse(any("comments" in " ".join(a) and "-f" in a for a in calls))
+
+    def test_needs_human_auto_compact_runs_when_more_than_five_comments(self):
+        self.mod.TRIGGER_LABEL = "needs:human"
+        calls = []
+        issue_obj = {
+            "number": 10108, "id": 910108, "state": "open", "title": "Noisy human issue",
+            "body": "Body", "labels": [{"name": "needs:human"}, {"name": "status:parked"}, {"name": "priority:p1"}],
+            "assignees": [], "comments": 6, "sub_issues_summary": {"total": 0, "completed": 0},
+            "user": {"login": "ianzepp"}, "author_association": "OWNER",
+        }
+        comments = [
+            {"user": {"login": "faber-romanus-agents[bot]"}, "author_association": "NONE",
+             "created_at": f"2026-12-04T10:0{i}:00Z", "body": f"Comment {i}"}
+            for i in range(6)
+        ]
+
+        def fake_gh(*args, check=True, inp=None):
+            calls.append((args, inp))
+            if args == ("api", "repos/faberlang/radix"):
+                return json.dumps({"private": True})
+            if args == ("api", "repos/faberlang/radix/issues/10108"):
+                return json.dumps(issue_obj)
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                return json.dumps([[]])
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/comments"):
+                return json.dumps([comments])
+            if args == ("api", "repos/faberlang/radix/issues/10108/parent"):
+                return ""
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocked_by"):
+                return json.dumps([[]])
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocking"):
+                return json.dumps([[]])
+            if args[0] == "api" and "pulls?state=all" in args[1]:
+                return json.dumps([])
+            if args[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST"):
+                return json.dumps({"number": 10260, "id": 910260})
+            return "{}"
+
+        def fake_run(cmd, **kw):
+            Path(cmd[-1]).write_text(json.dumps({
+                "structured_output": {"title": "Clean compacted replacement", "body": "x" * 250},
+            }))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(self.mod, "flow_enabled", return_value=True), \
+             mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+             mock.patch.object(self.mod.subprocess, "check_output", return_value="b8a6eb0981\n"), \
+             mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+            rc = self.mod.main()
+
+        self.assertEqual(rc, 0)
+        create_idx = next(i for i, (a, _) in enumerate(calls) if a[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST"))
+        created_payload = json.loads(calls[create_idx][1])
+        self.assertEqual(created_payload["labels"], ["needs:human", "priority:p1"])
+        # Original closed, never tries to delete absent needs:compact label
+        self.assertTrue(any(a[:4] == ("api", "repos/faberlang/radix/issues/10108", "-X", "PATCH") for a, _ in calls))
+        self.assertFalse(any("needs%3Acompact" in " ".join(a) for a, _ in calls))
+
+    def test_needs_human_auto_compact_skips_silently_on_assigned_open_pr_or_untrusted_public_comments(self):
+        for case in ("assigned", "open_pr", "open_sub", "public_untrusted"):
+            self.mod.TRIGGER_LABEL = "needs:human"
+            calls = []
+            issue_obj = {
+                "number": 10108, "id": 910108, "state": "open", "title": "Test issue title",
+                "body": "Body", "labels": [{"name": "needs:human"}],
+                "assignees": [{"login": "ianzepp"}] if case == "assigned" else [],
+                "comments": 6,
+                "sub_issues_summary": {"total": 2, "completed": 1} if case == "open_sub" else {"total": 0, "completed": 0},
+                "user": {"login": "ianzepp"}, "author_association": "OWNER",
+            }
+            open_prs = [[{"number": 10199, "head": {"ref": "agent/issue-10108"}}]] if case == "open_pr" else [[]]
+            comments = [
+                {"user": {"login": "ianzepp" if i < 4 else "stranger"},
+                 "author_association": "OWNER" if i < 4 else "NONE",
+                 "created_at": f"2026-12-04T10:0{i}:00Z", "body": f"Comment {i}"}
+                for i in range(6)
+            ]
+
+            def fake_gh(*args, check=True, inp=None):
+                calls.append(args)
+                if args == ("api", "repos/faberlang/radix"):
+                    return json.dumps({"private": case != "public_untrusted"})
+                if args == ("api", "repos/faberlang/radix/issues/10108"):
+                    return json.dumps(issue_obj)
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                    return json.dumps(open_prs)
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/comments"):
+                    return json.dumps([comments])
+                return "{}"
+
+            with mock.patch.object(self.mod, "flow_enabled", return_value=True), \
+                 mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+                 mock.patch.object(self.mod, "has_write_access", side_effect=lambda u: u == "ianzepp"), \
+                 mock.patch.object(self.mod.subprocess, "run") as run_mock:
+                rc = self.mod.main()
+
+            self.assertEqual(rc, 0, case)
+            run_mock.assert_not_called()
+            # Must NOT delete needs:human or post noisy skip comments on auto-trigger
+            self.assertFalse(any("-X" in a and "DELETE" in a for a in calls), case)
+            self.assertFalse(any("Compaction skipped" in " ".join(a) for a in calls), case)
+
+    def test_needs_human_auto_compact_aborts_if_label_removed_or_assigned_while_running(self):
+        for case in ("removed", "assigned"):
+            self.mod.TRIGGER_LABEL = "needs:human"
+            issue_calls = [0]
+            created_calls = []
+            initial_issue = {
+                "number": 10108, "id": 910108, "state": "open", "title": "Test issue title",
+                "body": "Body", "labels": [{"name": "needs:human"}],
+                "assignees": [], "comments": 6, "sub_issues_summary": {"total": 0, "completed": 0},
+                "user": {"login": "ianzepp"}, "author_association": "OWNER",
+            }
+            fresh_issue = dict(initial_issue)
+            if case == "removed":
+                fresh_issue["labels"] = [{"name": "status:ready"}]
+            else:
+                fresh_issue["assignees"] = [{"login": "ianzepp"}]
+            comments = [
+                {"user": {"login": "ianzepp"}, "author_association": "OWNER",
+                 "created_at": f"2026-12-04T10:0{i}:00Z", "body": f"Comment {i}"}
+                for i in range(6)
+            ]
+
+            def fake_gh(*args, check=True, inp=None):
+                if args == ("api", "repos/faberlang/radix"):
+                    return json.dumps({"private": True})
+                if args == ("api", "repos/faberlang/radix/issues/10108"):
+                    issue_calls[0] += 1
+                    return json.dumps(initial_issue if issue_calls[0] == 1 else fresh_issue)
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                    return json.dumps([[]])
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/comments"):
+                    return json.dumps([comments])
+                if args == ("api", "repos/faberlang/radix/issues/10108/parent"):
+                    return ""
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocked_by"):
+                    return json.dumps([[]])
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocking"):
+                    return json.dumps([[]])
+                if args[0] == "api" and "pulls?state=all" in args[1]:
+                    return json.dumps([])
+                if args[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST"):
+                    created_calls.append(args)
+                return "{}"
+
+            def fake_run(cmd, **kw):
+                Path(cmd[-1]).write_text(json.dumps({
+                    "structured_output": {"title": "Clean compacted replacement", "body": "x" * 250},
+                }))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.object(self.mod, "flow_enabled", return_value=True), \
+                 mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+                 mock.patch.object(self.mod.subprocess, "check_output", return_value="b8a6eb0981\n"), \
+                 mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+                rc = self.mod.main()
+
+            self.assertEqual(rc, 0, case)
+            self.assertEqual(created_calls, [], case)
+
+    def test_explicit_needs_compact_takes_precedence_over_needs_human_trigger(self):
+        self.mod.TRIGGER_LABEL = "needs:human"
+        calls = []
+        issue_obj = {
+            "number": 10108, "id": 910108, "state": "open", "title": "Assigned short issue",
+            "body": "Body", "labels": [{"name": "needs:human"}, {"name": "needs:compact"}],
+            "assignees": [{"login": "ianzepp"}], "comments": 1,
+            "sub_issues_summary": {"total": 0, "completed": 0},
+            "user": {"login": "ianzepp"}, "author_association": "OWNER",
+        }
+
+        def fake_gh(*args, check=True, inp=None):
+            calls.append((args, inp))
+            if args == ("api", "repos/faberlang/radix"):
+                return json.dumps({"private": True})
+            if args == ("api", "repos/faberlang/radix/issues/10108"):
+                return json.dumps(issue_obj)
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                return json.dumps([[]])
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/comments"):
+                return json.dumps([[]])
+            if args == ("api", "repos/faberlang/radix/issues/10108/parent"):
+                return ""
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocked_by"):
+                return json.dumps([[]])
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/dependencies/blocking"):
+                return json.dumps([[]])
+            if args[0] == "api" and "pulls?state=all" in args[1]:
+                return json.dumps([])
+            if args[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST"):
+                return json.dumps({"number": 10261, "id": 910261})
+            return "{}"
+
+        def fake_run(cmd, **kw):
+            Path(cmd[-1]).write_text(json.dumps({
+                "structured_output": {"title": "Explicitly compacted replacement", "body": "x" * 250},
+            }))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(self.mod, "flow_enabled", return_value=True), \
+             mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+             mock.patch.object(self.mod.subprocess, "check_output", return_value="b8a6eb0981\n"), \
+             mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+            rc = self.mod.main()
+
+        self.assertEqual(rc, 0)
+        self.assertTrue(any(a[:4] == ("api", "repos/faberlang/radix/issues", "-X", "POST") for a, _ in calls))
+
+    def test_needs_human_auto_compact_skips_partial_compaction_and_red_trackers(self):
+        for case in ("already_compacted", "nightly_red"):
+            self.mod.TRIGGER_LABEL = "needs:human"
+            calls = []
+            lbls = [{"name": "needs:human"}] + ([{"name": "nightly-red"}] if case == "nightly_red" else [])
+            issue_obj = {
+                "number": 10108, "id": 910108, "state": "open", "title": "Tracker or partially compacted",
+                "body": "Body", "labels": lbls, "assignees": [], "comments": 7,
+                "sub_issues_summary": {"total": 0, "completed": 0},
+                "user": {"login": "ianzepp"}, "author_association": "OWNER",
+            }
+            comments = [
+                {"user": {"login": "faber-romanus-agents[bot]"}, "author_association": "NONE",
+                 "created_at": f"2026-12-04T10:0{i}:00Z",
+                 "body": "<!-- compacted-into: #10251 -->\n**Compaction partially complete:**" if i == 6 else f"Comment {i}"}
+                for i in range(7)
+            ]
+
+            def fake_gh(*args, check=True, inp=None):
+                calls.append(args)
+                if args == ("api", "repos/faberlang/radix"):
+                    return json.dumps({"private": True})
+                if args == ("api", "repos/faberlang/radix/issues/10108"):
+                    return json.dumps(issue_obj)
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                    return json.dumps([[]])
+                if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10108/comments"):
+                    return json.dumps([comments])
+                return "{}"
+
+            with mock.patch.object(self.mod, "flow_enabled", return_value=True), \
+                 mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+                 mock.patch.object(self.mod.subprocess, "run") as run_mock:
+                rc = self.mod.main()
+
+            self.assertEqual(rc, 0, case)
+            run_mock.assert_not_called()
+            self.assertFalse(any("-X" in a and "DELETE" in a for a in calls), case)
 
 
 if __name__ == "__main__":
