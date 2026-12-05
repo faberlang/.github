@@ -481,7 +481,7 @@ $( [ -n "$PLAN" ] && printf '## The approved plan\n\nThis issue was planned and 
 $( [ -n "$BUNDLED_BRIEF" ] && printf '%s\n\n' "$BUNDLED_BRIEF" )
 ${RULED_NOTE}$( [ -n "$WIP_FROM" ] && printf '## An earlier run was cut off\n\nThe uncommitted changes in this checkout (`git status`, `git diff`) are an earlier run'"'"'s unfinished work on this issue. Read them first and carry on from them; do not start over or explore again.\n\n' )
 $( [ -n "$FEEDBACK" ] && [ "$MODE" != part ] && printf '## Round %s: the last round came back with this. Fix it\n\nThis branch already carries the earlier rounds'"'"' work: keep it and fix only what is below.\n\n%s\n\n' "$ROUND" "$FEEDBACK" )
-$( [ -n "$FEEDBACK" ] && [ "$MODE" = part ] && printf '## Earlier progress on this issue\n\nEarlier pull requests, already merged into main, did part of this issue. Their account of its "done when" items is below. Do only what is still open; do not redo or rework what is met.\n\n%s\n\n' "$FEEDBACK" )
+$( [ -n "$FEEDBACK" ] && [ "$MODE" = part ] && printf '## Earlier progress on this issue\n\nEarlier pull requests, already merged into main, did part of this issue. Their account of its "done when" items is below. Do only what is still open; do not redo or rework what is met. Finish **all** remaining in-lane items in this PR so the issue can close (`Fixes`), rather than peeling off another small slice.\n\n%s\n\n' "$FEEDBACK" )
 EOF
 if [ "$REPO" = "faberlang/radix" ]; then
 cat >> "$BRIEF" <<EOF
@@ -491,9 +491,9 @@ The issue above is the whole task, and its "done when" is the finish line. Do th
 else. Check the time with \`date -u +%H:%M\`.
 
 1. **Find the code (first edit by $EDIT_BY UTC).** The issue names the behaviour, crates or files.
-   Go straight there with a few targeted \`rg\` searches and read only what the change needs. If
-   you have not found the exact place by $EDIT_BY, make the most direct change you can see: a
-   small correct change that lands beats a complete one that never does.
+   Go straight there with a few targeted \`rg\` searches and read only what the change needs. Start
+   editing by $EDIT_BY, then keep working through every remaining in-lane item until the whole
+   issue is done or $HANDIN_BY UTC approaches.
 2. **Change it, with the test that shows it works.** Touch only the files the change needs. When
    you admit or lower a construct on one backend, look at how the Rust and LLVM backends and the
    MIR runner treat it, and keep their guards and refusals: the case the issue names is rarely
@@ -526,11 +526,19 @@ else. Check the time with \`date -u +%H:%M\`.
    passing. The run is stopped at $STOP_AT UTC; work not handed in by then waits for another
    round.
 
-**A partial (\`Refs\`) hand-in is fine ONLY when it ships real, wired progress; busywork is not.**
-If you cannot meet every "done when" item in this run, hand in a cohesive, substantive slice: it
-builds, every test still passes, no program reaches anything half-built (never admit a construct
-before the lowering behind it exists), and \`.done-when\` says honestly which items are met and what
-is left. **Do NOT hand in zero-progress micro-PRs:**
+**Complete the whole issue (\`Fixes\`) in one PR by default — do NOT self-split into micro-PRs.**
+After implementing one sub-requirement, check the clock (\`date -u +%H:%M\`): if you still have
+time before $HANDIN_BY UTC and unblocked in-lane items remain, **keep going in this same PR** until
+every in-lane item is met or $HANDIN_BY UTC approaches. Never stop early (e.g. a 1–3 file slice in
+a few minutes) just because a partial hand-in is permitted.
+
+A partial (\`Refs\`) hand-in is a **last resort**, allowed ONLY when (a) $HANDIN_BY UTC is
+approaching after substantial, cohesive progress, or (b) specific items are genuinely blocked
+outside this lane (an operator ruling, unavailable hardware, or another repository) — and even
+then, finish **all** unblocked in-lane items in this same PR. It must build, every test must still
+pass, no program may reach anything half-built (never admit a construct before the lowering behind
+it exists), and \`.done-when\` must say honestly which items are met and what is left. **Do NOT hand
+in premature micro-slices or zero-progress PRs:**
 - never add unwired dead code (\`#[allow(dead_code)]\` structs/helpers, unused parameters, or dispatch
   arms that unconditionally return \`Err(NotYetImplemented)\` with unreachable tails);
 - never hand in test-only bug-pinning PRs (\`.expect_err(...)\` scratchpad repros) that change zero
@@ -538,7 +546,7 @@ is left. **Do NOT hand in zero-progress micro-PRs:**
 - never pad a PR with trivial duplicate tests or inventory-only churn when you have budget left to
   implement the actual fix.
 An item that needs a person (an operator's ruling or unavailable hardware) is not met until that has
-happened: say so and leave it open. A review checks every claim and rejects busywork partials.
+happened: say so and leave it open. A review checks every claim and rejects busywork or premature partials.
 
 **A failing test your change does not reach is not yours.** When an item asks for a suite or a
 filter to pass and a test fails in code your change does not touch (another module or crate, a
@@ -635,9 +643,9 @@ The issue above is the whole task, and its "done when" is the finish line. Do th
 else. Check the time with \`date -u +%H:%M\`.
 
 1. **Find the code (first edit by $EDIT_BY UTC).** The issue names the behaviour or files.
-   Go straight there with a few targeted \`rg\` searches and read only what the change needs. If
-   you have not found the exact place by $EDIT_BY, make the most direct change you can see: a
-   small correct change that lands beats a complete one that never does.
+   Go straight there with a few targeted \`rg\` searches and read only what the change needs. Start
+   editing by $EDIT_BY, then keep working through every remaining in-lane item until the whole
+   issue is done or $HANDIN_BY UTC approaches.
 2. **Change it, with the test that shows it works.** Touch only the files the change needs. Check
    neighbouring call sites, error paths, and edge cases in the code you change, and add or update
    focused tests covering the fix.
@@ -660,14 +668,22 @@ else. Check the time with \`date -u +%H:%M\`.
    passing. The run is stopped at $STOP_AT UTC; work not handed in by then waits for another
    round.
 
-**A partial (\`Refs\`) hand-in is fine ONLY when it ships real, wired progress; busywork is not.**
-If you cannot meet every "done when" item in this run, hand in a cohesive, substantive slice: checks
-you can satisfy pass, every existing test still passes, nothing half-built is left behind, and
-\`.done-when\` says honestly which items are met and what is left. Never hand in zero-progress
-micro-PRs (unwired dead code, test-only bug-pinning scratchpads with no production fix, or duplicate
-test padding). An item that needs a person (an operator's ruling, an upstream compiler fix, or
-unavailable hardware) is not met until that has happened: say so and leave it open. A review checks
-every claim and rejects busywork partials.
+**Complete the whole issue (\`Fixes\`) in one PR by default — do NOT self-split into micro-PRs.**
+After implementing one sub-requirement, check the clock (\`date -u +%H:%M\`): if you still have
+time before $HANDIN_BY UTC and unblocked in-lane items remain, **keep going in this same PR** until
+every in-lane item is met or $HANDIN_BY UTC approaches. Never stop early (e.g. a 1–3 file slice in
+a few minutes) just because a partial hand-in is permitted.
+
+A partial (\`Refs\`) hand-in is a **last resort**, allowed ONLY when (a) $HANDIN_BY UTC is
+approaching after substantial, cohesive progress, or (b) specific items are genuinely blocked
+outside this lane (an operator ruling, an upstream compiler fix, unavailable hardware, or another
+repository) — and even then, finish **all** unblocked in-lane items in this same PR. Checks you can
+satisfy must pass, every existing test must still pass, nothing half-built may be left behind, and
+\`.done-when\` must say honestly which items are met and what is left. Never hand in premature
+micro-slices or zero-progress PRs (unwired dead code, test-only bug-pinning scratchpads with no
+production fix, or duplicate test padding). An item that needs a person (an operator's ruling, an
+upstream compiler fix, or unavailable hardware) is not met until that has happened: say so and
+leave it open. A review checks every claim and rejects busywork or premature partials.
 
 **A failing test your change does not reach is not yours.** When an item asks for a suite to pass
 and a test fails in code your change does not touch (another module, a pre-existing failure that
@@ -958,8 +974,11 @@ JOIN=""                       # and any join is in it
 drop_wip
 SUBJECT=$(printf '%s\n' "$MSG" | head -n 1)
 PR=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" -q '.[0].html_url // ""') || fail "look up the pull request"
-PR_META=$(printf '_Agent: `%s` · `%s` (`%s`) · round %s (`%s`)_' \
-  "$AGENT" "${PI_MODEL:-unknown}" "${PI_THINKING:-default}" "$ROUND" "$MODE")
+ELAPSED_MIN=$(( ($(date +%s) - T0) / 60 ))
+RESUMED_TAG=""
+case "$FROM" in resumed*) RESUMED_TAG=" · resumed" ;; esac
+PR_META=$(printf '_Agent: `%s` · `%s` (`%s`) · round %s (`%s`) · %s/%s min%s_' \
+  "$AGENT" "${PI_MODEL:-unknown}" "${PI_THINKING:-default}" "$ROUND" "$MODE" "$ELAPSED_MIN" "$((BUDGET_S / 60))" "$RESUMED_TAG")
 PR_BODY=$(printf '%s\n\n%s\n\n## Done when\n\n%s\n\n%s\n\nOpened by the agent pipeline (agent:%s); merges when Studio CI is green.\n' "$PR_META" "$MSG" "$CHECKLIST" "$CLOSES" "$AGENT")
 [ -n "$PR_NOTES" ] && PR_BODY=$(printf '%s\n\n## The agent'\''s account\n\n%s\n' "$PR_BODY" "$PR_NOTES")
 [ -n "$DROPPED" ] && PR_BODY=$(printf '%s\n\nThe job dropped these changes, outside the issue'\''s scope (paths the issue does not name):\n\n%s\n' "$PR_BODY" "$DROPPED")

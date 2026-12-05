@@ -278,12 +278,10 @@ def derive(a, unproven_cases, sha_on_main, ruled=False, has_failed_pr=False, fai
     if a["operator_question"].strip().lower() not in NON_ANSWERS or not a["ask_clear"]:
         return "park", "a decision only the operator can make comes first"
     if fpr == "plan":
-        return "plan", "a failed PR showed the spec needs clarification or splitting"
-    if not a["one_job"]:
-        return "plan", "it is more than one agent job: the plan splits it"
+        return "plan", "a failed PR showed the spec needs clarification"
     if not a["how_clear"]:
         return "plan", "what is wanted is clear, how to build it is not"
-    return "ready", "clear, bounded, one job" + (" (the rest of a partly done issue)" if done == "partly" else "")
+    return "ready", "clear and actionable" + (" (the rest of a partly done issue)" if done == "partly" else "")
 
 
 def record(path):
