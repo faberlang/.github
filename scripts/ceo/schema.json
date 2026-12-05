@@ -30,7 +30,7 @@
     },
     "label_ops": {
       "type": "array",
-      "description": "Label transitions on existing open issues (e.g., routing blockers to needs:judge/needs:cto/status:plan+status:auto, promoting actionable status:ready to status:pick, feeding status:triage waves, clearing stale status:claimed or peer:*).",
+      "description": "Label transitions on existing open issues (e.g., routing blockers to needs:judge/needs:cto/status:plan+status:auto, promoting actionable status:ready including audited-parent-ready to status:pick, demoting human-blocked non-P0/P1 status:pick back to status:ready, re-triggering stalled status:triage via remove+add status:triage, feeding status:triage waves, clearing stale status:claimed or peer:*).",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -121,7 +121,7 @@
     },
     "pr_ops": {
       "type": "array",
-      "description": "Handle status:stuck agent/* PRs only (squash-merge all-green orphaned PRs whose issue already closed, or close superseded/obsolete stuck agent PRs).",
+      "description": "Handle status:stuck agent/* PRs decisively (squash-merge all-green MERGEABLE/CLEAN orphaned PRs whose issue already closed, or close superseded/obsolete/conflicting/failing stuck agent PRs whose issue is closed or no longer in status:pick).",
       "items": {
         "type": "object",
         "additionalProperties": false,
