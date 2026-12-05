@@ -93,6 +93,7 @@ answer terse (operator 11-25: air traffic control, not a book): fields and one-l
    - If an unadjudicated failed PR hit a technical/architectural blocker or ambiguity: set \`failed_pr_route: "cto"\` (routes to \`needs:cto\`).
    - If the spec itself is unclear or needs clarification: set \`failed_pr_route: "plan"\`.
    - If the failure was purely transient or already unblocked on main: set \`failed_pr_route: "ready"\`.
+11. Unexecutable \`Done when\` items (\`illegal_done_when\`): list any \`Done when\` lines in the issue body requiring prohibited agent-lane actions (\`cargo build -p faber\`, \`cargo test -p faber\`, whole-workspace \`cargo test\`/\`clippy\`/\`cargo doc\`, benchmarks, MIR interpreter, or physical GPU runs in-lane) as \`{line, reason, replacement}\` (\`replacement: ""\` to remove, or legal remainder for compound bullets); \`[]\` if none.
 
 The bucket then follows by rule: done -> closed as completed; premise gone -> closed as not
 planned; failed PR after prior Judge/CTO -> parked (\`needs:human\`); failed PR review dispute ->
