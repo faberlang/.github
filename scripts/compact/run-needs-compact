@@ -44,9 +44,9 @@ TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
 SKIP_LABELS = {
     "epic", "status:releasing", "needs:ceo", "ceo-report", "needs:release", "release",
     "needs:corpus-lean", "needs:corpus-full", "corpus-report",
-    "nightly-red", "build-red", "faber-public-red",
     "proof:bench", "proof-bench", "proof:sim", "proof-sim", "proof:paper-00", "proof-paper-00",
 }
+AUTO_COMPACT_SKIP_LABELS = {"nightly-red", "build-red", "faber-public-red"}
 STRIP_PREFIXES = ("status:", "needs:", "agent:", "size:", "radix-", "peer:", "verify:")
 STRIP_EXACT = {"peer", "blocked-on", "audited", "needs-human"}
 CLOSE_DROP_LABELS = (
@@ -475,8 +475,9 @@ def main() -> int:
         print(f"skipping {REPO}#{ISSUE}: untrusted author on public repo")
         cleanup_compact_label(labels)
         return 0
-    if labels & SKIP_LABELS:
-        print(f"skipping {REPO}#{ISSUE}: protected tracking label present ({sorted(labels & SKIP_LABELS)})")
+    skip_labels = SKIP_LABELS | (AUTO_COMPACT_SKIP_LABELS if is_human_trigger else set())
+    if labels & skip_labels:
+        print(f"skipping {REPO}#{ISSUE}: protected tracking label present ({sorted(labels & skip_labels)})")
         cleanup_compact_label(labels)
         return 0
     if has_open_sub_issues(iss):
@@ -634,7 +635,8 @@ Dependencies:
             elif LABEL not in fresh_labels:
                 print(f"skipping post-compact mutation on {REPO}#{ISSUE}: {LABEL} was removed while running")
                 return 0
-        if (fresh_labels & SKIP_LABELS) or has_open_sub_issues(fresh_iss):
+        fresh_skip_labels = SKIP_LABELS | (AUTO_COMPACT_SKIP_LABELS if (is_human_trigger and LABEL not in fresh_labels) else set())
+        if (fresh_labels & fresh_skip_labels) or has_open_sub_issues(fresh_iss):
             print(f"skipping post-compact mutation on {REPO}#{ISSUE}: protected label or open sub-issues appeared")
             cleanup_compact_label(fresh_labels)
             return 0

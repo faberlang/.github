@@ -500,7 +500,7 @@ class RunNeedsCompactTests(unittest.TestCase):
         calls = []
         issue_obj = {
             "number": 10108, "id": 910108, "state": "open", "title": "Assigned short issue",
-            "body": "Body", "labels": [{"name": "needs:human"}, {"name": "needs:compact"}],
+            "body": "Body", "labels": [{"name": "needs:human"}, {"name": "needs:compact"}, {"name": "nightly-red"}],
             "assignees": [{"login": "ianzepp"}], "comments": 1,
             "sub_issues_summary": {"total": 0, "completed": 0},
             "user": {"login": "ianzepp"}, "author_association": "OWNER",
