@@ -593,24 +593,27 @@ For every finding, cite the exact file, exact `+` line number in the diff, why i
             return 1
 
         print(f"faber-idiom-review: clean ({len(fab_files)} .fab file(s), {len(follow_ups)} follow-up) [{model} ({thinking})]")
+        headline = (
+            f"{header}**Faber idiom review: clean** ({len(follow_ups)} follow-up suggestion(s))."
+            if follow_ups
+            else f"{header}**Faber idiom review: clean** (no blocking findings)."
+        )
+        body_lines = [headline, "", summary]
         if follow_ups:
-            body_lines = [
-                f"{header}**Faber idiom review: clean** ({len(follow_ups)} follow-up suggestion(s)).",
-                "",
-                summary,
-                "",
-            ]
+            body_lines.append("")
             for f in follow_ups[:5]:
                 fpath = f.get("path") or "?"
                 detail = f["detail"].strip()
                 loc = format_loc(fpath, f.get("line"))
                 body_lines.append(f"- Follow-up: **{f['title']}** — {detail} ({loc})")
-            body_lines.append(f"\n<sub>Faber idiom review (read-only · round {round_num}) · [run]({RUN_URL})</sub>")
-            subprocess.run(
-                ["gh", "api", f"repos/{REPO}/pulls/{PR}/reviews",
-                 "-f", "event=COMMENT", "-f", f"body={chr(10).join(body_lines)}"],
-                check=False,
-            )
+        body_lines.append(f"\n<sub>Faber idiom review (read-only · round {round_num}) · [run]({RUN_URL})</sub>")
+        post = subprocess.run(
+            ["gh", "api", f"repos/{REPO}/pulls/{PR}/reviews",
+             "-f", "event=COMMENT", "-f", f"body={chr(10).join(body_lines)}"],
+            capture_output=True, text=True,
+        )
+        if post.returncode != 0:
+            print(f"::warning::could not post clean PR review record: {(post.stderr or post.stdout).strip()[:300]}")
         return 0
     finally:
         try:
