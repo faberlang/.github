@@ -61,6 +61,7 @@ PICK_EXCLUDED = {
 
 # Watermarks & per-cycle blast-radius caps
 PICK_WATERMARK = 50
+INTAKE_TRIAGE_LOW_WATER = 15
 PR_BACKLOG_MAX = 40
 MAX_TRIAGE_PER_CYCLE = 35
 MAX_ACTIVE_TRIAGE_TOTAL = 50
@@ -203,6 +204,16 @@ def _rule_providers_quota_held(state: dict) -> str | None:
     return None
 
 
+def _intake_needs_feed(state: dict) -> bool:
+    flows = state.get("flows") or {}
+    m = state["metrics"]
+    return (
+        bool(flows.get("triage", True))
+        and m.get("unlabeled_leaf", 0) > 0
+        and m.get("active_triage_labels", 0) < INTAKE_TRIAGE_LOW_WATER
+    )
+
+
 def _rule_pr_backlog_full(state: dict) -> str | None:
     m = state["metrics"]
     if (
@@ -210,11 +221,12 @@ def _rule_pr_backlog_full(state: dict) -> str | None:
         and len(state["stuck_agent_prs"]) == 0
         and m["unpicked_p0"] == 0
         and m.get("special_actionable", 0) == 0
+        and not _intake_needs_feed(state)
     ):
         return (
             f"Active `agent/*` PR backlog is already at capacity "
             f"(`{m['open_agent_prs']}` / `{PR_BACKLOG_MAX}`) with `0` stuck PRs, `0` unpicked P0s, "
-            f"and `0` actionable `special` epic items."
+            f"`0` actionable `special` epic items, and no idle triage intake needed."
         )
     return None
 
@@ -226,10 +238,13 @@ def _rule_pick_pool_healthy(state: dict) -> str | None:
         and len(state["stuck_agent_prs"]) == 0
         and m["unpicked_p0"] == 0
         and m.get("special_actionable", 0) == 0
+        and not _intake_needs_feed(state)
     ):
         return (
             f"Unblocked `status:pick` pool is already healthy (`{m['unblocked_pick']}` >= `{PICK_WATERMARK}`), "
-            f"with `0` stuck agent PRs, `0` unpicked `priority:p0` issues, and `0` actionable `special` epic items."
+            f"with `0` stuck agent PRs, `0` unpicked `priority:p0` issues, `0` actionable `special` epic items, "
+            f"and no idle triage intake needed (`unlabeled_leaf={m.get('unlabeled_leaf', 0)}`, "
+            f"`active_triage={m.get('active_triage_labels', 0)}`)."
         )
     return None
 
@@ -978,7 +993,7 @@ def collect_repo_state(ceo_issue: dict, is_public: bool, flows: dict) -> dict:
         ):
             if "status:parked" in lbls:
                 legacy_parked_no_human.append(it)
-            elif not any(lb.startswith(("status:", "needs:")) for lb in lbls):
+            elif not it.get("assignees") and not any(lb.startswith(("status:", "needs:")) for lb in lbls):
                 unlabeled_leaf.append(it)
 
     actionable_ready.sort(key=prio_key)
@@ -1223,7 +1238,7 @@ Your job is **conceptual repo-wide pipeline orchestration**: look holistically a
 2. **Unblock stranded `status:pick` chains:** route root blockers (or open sub-issues of `status:split` roots) using `status:auto` + the right stage (`needs:judge` for failed PR review/idiom/static-gates/HW disputes, `needs:cto` for agent no-op/technical deadlocks/`MAX_PARTS`, `status:plan` for missing PR / unclear spec; reopen falsely closed dependencies if CTO comments prove they never landed).
 3. **Clean mechanical hygiene:** strip stale `status:claimed`, unassign non-`needs:human` issues, send 100%-done parents to `status:triage` (not blind-closing without verification unless clearly empty/complete).
 4. **Top up `status:pick` up to watermark ({PICK_WATERMARK}):** promote highest-leverage `actionable_ready` items (`priority:p0`/`priority:p1`/highest `unblocks`/`language:ruled`/`priority:p2`) by adding `status:pick` and removing `status:ready`/`status:auto` (stay within headroom `{pick_headroom}`).
-5. **Keep `faber-triage` steadily draining the backlog:** send a paced batch (up to headroom `{triage_headroom}`) of legacy `status:parked` (no `needs:human`) and unlabeled leaf issues to `status:triage` (WITHOUT `status:auto`, removing `status:parked` if present).
+5. **Keep `faber-triage` steadily draining intake & backlog:** send a paced batch (up to headroom `{triage_headroom}`) of suitable legacy `status:parked` (no `needs:human`) and unassigned unlabeled leaf issues to `status:triage` (WITHOUT `status:auto`, removing `status:parked` if present); route clear language-design questions to `language` and operator-only notes to `status:parked` + `needs:human` so they don't keep waking intake.
 
 Return ONLY valid JSON matching the required schema.
 """
