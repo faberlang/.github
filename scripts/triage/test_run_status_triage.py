@@ -254,6 +254,85 @@ class TriageScrubIllegalDoneWhenTests(unittest.TestCase):
         self.assertNotEqual(proc_bad.returncode, 0)
         self.assertIn("no valid answer", proc_bad.stderr)
 
+    def test_extract_cited_cases_resolves_short_corpus_suite_paths(self):
+        loader = importlib.machinery.SourceFileLoader("triage_post_mod", str(HERE / "triage-post"))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        tp = importlib.util.module_from_spec(spec)
+        loader.exec_module(tp)
+
+        existing = {
+            "corpus/reference/operator-group/modulus-u64/u64-host-jit-miscompile.fab",
+            "corpus/reference/operator-group/modulus-u64/wrapping-xor-then-multiply.fab",
+            "corpus/behavior/borrow-alias/case/main.fab",
+            "corpus/product/demo/main.fab",
+        }
+        text = (
+            "### Cases\n"
+            "- `reference/operator-group/modulus-u64/u64-host-jit-miscompile.fab`\n"
+            "- `reference/operator-group/modulus-u64/wrapping-xor-then-multiply.fab`\n"
+            "- `corpus/reference/operator-group/modulus-u64/u64-host-jit-miscompile.fab` (dup)\n"
+            "- `behavior/borrow-alias/case/main.fab`\n"
+            "- `product/demo/main.fab`\n"
+            "- `crates/foo/reference/not-a-corpus-case.fab`\n"
+            "- `reference/does-not-exist/x.fab`\n"
+        )
+        cited = tp.extract_cited_cases(text, isfile=lambda p: p in existing)
+        self.assertEqual(
+            cited,
+            [
+                "corpus/reference/operator-group/modulus-u64/u64-host-jit-miscompile.fab",
+                "corpus/reference/operator-group/modulus-u64/wrapping-xor-then-multiply.fab",
+                "corpus/behavior/borrow-alias/case/main.fab",
+                "corpus/product/demo/main.fab",
+            ],
+        )
+
+    def test_open_followup_pr_guard_defers_triage_and_strips_label(self):
+        from unittest import mock
+
+        self.mod.REPO = "faberlang/radix"
+        self.mod.ISSUE = 10391
+        self.mod.ACTOR = "faber-romanus-agents[bot]"
+        self.mod.EVENT_NAME = "issues"
+        calls = []
+        issue_obj = {
+            "number": 10391, "state": "open",
+            "body": "Follow-up surfaced by `pr-review` on #10389.\n\n<!-- pr-followup pr:10389 key:abcdef1234 -->\n",
+            "labels": [{"name": "status:triage"}],
+            "sub_issues_summary": {"total": 0, "completed": 0},
+            "user": {"login": "faber-romanus-agents[bot]"}, "author_association": "NONE",
+        }
+
+        def fake_gh(*args, check=True, inp=None):
+            calls.append(args)
+            if args == ("api", "repos/faberlang/radix"):
+                return json.dumps({"private": True})
+            if args == ("api", "repos/faberlang/radix/issues/10391"):
+                return json.dumps(issue_obj)
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                return json.dumps([[]])
+            if args == ("api", "repos/faberlang/radix/pulls/10389"):
+                return json.dumps({"number": 10389, "state": "open"})
+            return "{}"
+
+        deleted = []
+        with mock.patch.object(self.mod, "MODELS_TOML", Path("/nonexistent-models-toml")), \
+             mock.patch.object(self.mod, "gh", side_effect=fake_gh), \
+             mock.patch.object(self.mod, "delete_label", side_effect=lambda lb: deleted.append(lb)), \
+             mock.patch.object(self.mod.subprocess, "run") as run_mock:
+            rc = self.mod.main()
+        self.assertEqual(rc, 0)
+        run_mock.assert_not_called()
+        self.assertEqual(deleted, ["status:triage"])
+
+        # Closed/merged PR returns None so triage proceeds normally
+        with mock.patch.object(self.mod, "gh_json", return_value={"number": 10389, "state": "closed"}):
+            self.assertIsNone(self.mod.open_followup_pr(issue_obj["body"]))
+
+    def test_post_review_files_followups_without_status_triage(self):
+        src = (HERE.parent / "review" / "post-review").read_text()
+        self.assertNotIn('"labels": ["status:triage"]', src)
+
 
 if __name__ == "__main__":
     unittest.main()
