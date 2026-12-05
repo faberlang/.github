@@ -501,6 +501,60 @@ class RunStatusRejectTests(unittest.TestCase):
         with mock.patch.object(self.mod, "gh_json", return_value={"permission": "none"}):
             self.assertFalse(self.mod.is_trusted(untrusted_comment))
 
+    def test_status_claimed_routes_no_change_open_to_status_reject(self):
+        loader = importlib.machinery.SourceFileLoader(
+            "run_status_claimed_mod", str(HERE.parent / "claimed" / "run-status-claimed")
+        )
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        claimed = importlib.util.module_from_spec(spec)
+        loader.exec_module(claimed)
+        claimed.REPO = "faberlang/radix"
+        claimed.ISSUE = 10115
+        claimed.RUN_ID = "77777"
+        claimed.RUN_URL = "https://github.com/faberlang/radix/actions/runs/77777"
+        claimed._PERM_CACHE.clear()
+
+        calls = []
+        comments = [{
+            "user": {"login": "faber-romanus-agents[bot]"},
+            "author_association": "NONE",
+            "body": "<!-- agent-outcome: no-change-open run:77777 -->\n**Agent: nothing to change**",
+        }]
+        issue_obj = {
+            "number": 10115, "state": "open", "assignees": [],
+            "labels": [{"name": "status:pick"}, {"name": "status:claimed"}],
+        }
+
+        def fake_gh(*args, check=True):
+            calls.append(args)
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/pulls?state=open&per_page=100"):
+                return json.dumps([[]])
+            if args == ("api", "--paginate", "--slurp", "repos/faberlang/radix/issues/10115/comments"):
+                return json.dumps([comments])
+            if args == ("api", "repos/faberlang/radix/actions/workflows/status-reject.yml"):
+                return json.dumps({"state": "active"})
+            if args == ("api", "repos/faberlang/radix/issues/10115"):
+                return json.dumps(issue_obj)
+            return "{}"
+
+        with mock.patch.object(claimed, "gh", side_effect=fake_gh):
+            self.assertTrue(claimed.maybe_route_rejection({"status_reject": True}))
+        comment_idx = next(i for i, a in enumerate(calls) if a[:2] == ("api", "repos/faberlang/radix/issues/10115/comments") and "-f" in a)
+        reject_idx = next(i for i, a in enumerate(calls) if "labels[]=status:reject" in a)
+        self.assertLess(comment_idx, reject_idx)
+        self.assertTrue(any("DELETE" in a and "status%3Apick" in a[-1] for a in calls))
+        self.assertTrue(any("DELETE" in a and "status%3Aclaimed" in a[-1] for a in calls))
+
+        # Skips cleanly when status-reject.yml is not active on the repo
+        calls.clear()
+        with mock.patch.object(claimed, "gh", side_effect=lambda *a, check=True: (
+            json.dumps([[]]) if "pulls?" in a[-1]
+            else json.dumps([comments]) if "/comments" in a[-1]
+            else "" if "status-reject.yml" in a[-1]
+            else "{}"
+        )):
+            self.assertFalse(claimed.maybe_route_rejection({"status_reject": True}))
+
 
 if __name__ == "__main__":
     unittest.main()
