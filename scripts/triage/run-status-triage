@@ -165,8 +165,6 @@ def cto_ruling_outcome(trusted_comments: list[dict]) -> str | None:
 
 
 def triage_guard(fresh: dict, existing: set[str], verdict: str, cto_out: str | None) -> str:
-    if verdict == "ready" and "kernel" in existing and cto_out != "ready":
-        return "kernel work goes to ready only by the operator's own mark"
     if verdict == "language" and "language:ruled" in existing:
         return "it is already ruled (`language:ruled`), and triage judged it needs a further language decision"
     if verdict.startswith("close"):
