@@ -60,7 +60,7 @@ PICK_EXCLUDED = {
 }
 
 # Watermarks & per-cycle blast-radius caps
-PICK_WATERMARK = 20
+PICK_WATERMARK = 50
 PR_BACKLOG_MAX = 40
 MAX_TRIAGE_PER_CYCLE = 35
 MAX_ACTIVE_TRIAGE_TOTAL = 50
@@ -1208,8 +1208,8 @@ Your job is **conceptual repo-wide pipeline orchestration**: look holistically a
 - **Assigned without `needs:human` ({len(state['assigned_no_human'])}):**
 {chr(10).join(fmt_issue_line(it) for it in state['assigned_no_human'][:20]) or '  (none)'}
 
-## 5. Top Actionable `status:ready` ({len(state['actionable_ready'])} total, showing top 35)
-{chr(10).join(fmt_issue_line(it) for it in state['actionable_ready'][:35]) or '(none)'}
+## 5. Top Actionable `status:ready` ({len(state['actionable_ready'])} total, showing top 50)
+{chr(10).join(fmt_issue_line(it) for it in state['actionable_ready'][:50]) or '(none)'}
 
 ## 6. Untriaged Backlog Pools (candidates for paced `status:triage`, WITHOUT `status:auto`)
 - **Legacy `status:parked` without `needs:human` ({len(state['legacy_parked_no_human'])} total, top 25):**
