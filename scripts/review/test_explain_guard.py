@@ -50,7 +50,11 @@ class ExplainGuardTests(unittest.TestCase):
                 if len(cmd) >= 3 and cmd[1] == "debug" and cmd[2] == "lex":
                     src = Path(cmd[3]).read_bytes()
                     body_off = src.index(b"+++ faber\n") + len(b"+++ faber\n")
-                    body = src[body_off:]
+                    rest = src[body_off:]
+                    if b"\n+++ " in rest:
+                        body = rest[:rest.index(b"\n+++ ") + 1]
+                    else:
+                        body = rest
                     tokens = []
                     pos = 0
                     for line in body.splitlines(keepends=True):
@@ -70,6 +74,7 @@ class ExplainGuardTests(unittest.TestCase):
                                 tokens.append({"kind": "Ident(Symbol(2))", "span": [pos + wpos, pos + wpos + len(word)]})
                                 idx = wpos + len(word)
                         pos += len(line)
+                    tokens.append({"kind": "Eof", "span": [len(body), len(body)]})
                     out = json.dumps({"frontmatter": {"locale": "en"}, "body_byte_offset": body_off, "tokens": tokens, "errors": []})
                     return subprocess.CompletedProcess(cmd, 0, out, "")
                 if len(cmd) >= 2 and cmd[1] == "check":
@@ -112,6 +117,12 @@ class ExplainGuardTests(unittest.TestCase):
             with mock.patch.object(explain_guard.subprocess, "run", side_effect=bad_base_lex):
                 findings, _ = explain_guard.verify_explain_pr("/usr/local/bin/faber", base_ref, ["demo.fab"], root)
             self.assertTrue(any("Base revision has lexer errors" in f["title"] for f in findings))
+
+            # 6. Trailing non-code section mutation is rejected even when body tokens match.
+            fab.write_text("+++ toml\nlocale = \"en\"\n+++ faber\nconst int N = 4\n+++ text stdout\n4\n", encoding="utf-8")
+            with mock.patch.object(explain_guard.subprocess, "run", side_effect=fake_run):
+                findings, _ = explain_guard.verify_explain_pr("/usr/local/bin/faber", base_ref, ["demo.fab"], root)
+            self.assertTrue(any("Non-code section modified" in f["title"] for f in findings))
 
 
 if __name__ == "__main__":

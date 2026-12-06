@@ -24,9 +24,9 @@ Instruct every child issue to write comments combining both layers without clutt
 2. **First-Encounter Faber Guideposts ("how to read the Faber syntax")**
    - Explain unfamiliar Faber syntax and glyphs **once per file on first appearance** (never repeat the same syntax gloss on every line so the code stays clean and scannable):
      - File sections & locale header (`+++ toml` / `locale = "en"` / `+++ faber`)
-     - Runtime & conversion glyphs: `←` (runtime store/bind), `↤` (convert-and-store), `↦` (explicit type conversion), `⊥` (fallback on conversion/failable error), `⇇` (in-place copy-into / sink write), `=` (compile-time constant)
+     - Runtime & conversion glyphs: `←` (runtime store/bind), `↤` (convert-and-store), `↦` (explicit type conversion), `⊥` (fallback on conversion/failable error), `⇇` (in-place copy-into / sink write), `=` (compile-time constant — contrast with runtime `←` on first appearance)
      - Comparison, logic, range, and format glyphs: `≡` / `≢` / `≺` / `≼` / `≻` / `≽`, `✓ ... ✗ ...` (ternary conditional), `‥` (half-open range `[a, b)`) vs `…` (inclusive range `[a, b]`), `§` (positional string format placeholder)
-     - Types, bindings & ownership: type-first declarations, `let` (write-once) vs `mut` (mutable) vs `const` (compile-time) vs `ref` (read-only borrow), `let size N ← expr` (runtime-witnessed static shape), `tensor<T, [size N]>`, `let ?` (name hole discarding an unused binder), `T ∪ none` (optional type)
+     - Types, bindings & ownership: type-first declarations, `let` (write-once) vs `mut` (mutable) vs `const` (compile-time) vs `ref` (read-only borrow), `let size N ← expr` (runtime-witnessed static shape), `tensor<T, [size N]>` (and shorthand forms like `tf32[size N] {}` / `tf64[size N] {}` zero-initialized tensors), `let ?` (name hole discarding an unused binder), `T ∪ none` (optional type)
      - GPU / kernel execution model: `kernel name<size N>(...)`, `for from src at [i] thread lane let cur` (parallel thread-lane traversal binding coordinate `[i]` and element `cur`), `[[i]]` (tensor coordinate indexing), `.shift([...]).edge<clamp>()` (zero-copy shifted stencil view with clamped boundaries / compiler-inferred halos), `do device { ... } catch err { ... }` (batched device launch region)
 
 ## Audit Phase (`phase = "audit"`)
@@ -40,12 +40,15 @@ Instruct every child issue to write comments combining both layers without clutt
    - That full comment rewriting is allowed, but **zero non-comment tokens or frontmatter fields may change**.
    - The hard Faber comment syntax rule (`#` line-start only; never inline `#` after code `E0085`; never `//` or `/* */`).
    - Key domain concepts and first-encounter Faber constructs to explain in that file.
-   - Concrete **Done when** criteria: all comments follow the two-layer rubric, `faber check` passes, and `faber debug lex` confirms zero non-comment token changes.
+   - Concrete **Done when** criteria:
+     - All comments follow the two-layer rubric with no repeated glosses or internal jargon.
+     - Only `#` comment lines and blank lines changed in the scoped `.fab` file(s); frontmatter, executable code, and any non-code sections (such as `+++ text stdout`) are untouched.
+     - Mechanical verification (`faber debug lex` token equivalence + `faber check`) is enforced by CI (`faber-idiom-review` / `faber-explain-guard`) — **do NOT require the implementing agent to invoke the `faber` binary locally in the checklist** (some repository agent lanes prohibit local `faber` execution, and requiring it causes unnecessary progress PRs).
 
 ## Verify Phase (`phase = "verify"`)
 1. Re-read the updated `.fab` files on `main` end-to-end as if exploring the codebase for the first time.
 2. Check that:
    - Every target `.fab` file has clear domain walkthrough comments and first-encounter Faber guideposts.
    - No cryptic internal jargon remains unexplained and no trailing inline `#` comments or broken syntax exist.
-   - Any `verify_commands` output shows clean `faber check` status.
-3. Return `complete` with a concise summary of the commented files if everything meets the bar, or `plan_children` for a targeted follow-up if any file was missed or remains opaque.
+   - The merged child PR diffs touched only `#` comments / blank lines in the scoped `.fab` files (and passed CI checks such as `faber-idiom-review` / `pr-review`, plus any `verify_commands` if configured).
+3. Return `complete` with a concise summary of the commented files if everything meets the bar (do not escalate to `needs_human` merely because `verify_commands` is empty when the merged child PR diff and CI checks confirm comment-only changes), or `plan_children` for a targeted follow-up if any file was missed or remains opaque.

@@ -30,10 +30,10 @@ Skip trivial cosmetic churn or speculative rewrites that lack a clear idiomatic/
    - Exact `.fab` file path(s) and function/kernel/line locations.
    - Current code pattern and why it is non-idiomatic or suboptimal (citing the relevant Faber rule/construct).
    - Concrete canonical Faber replacement.
-   - Explicit **Done when** criteria: `faber check` (and `faber check --lower` / `faber test` or any smoke command noted in the parent issue) passes with zero new errors or warnings, and behavior/outputs remain identical.
+   - Explicit **Done when** criteria: targeted code matches the canonical Faber replacement, behavior/outputs remain identical, and repository CI checks (`faber check` / `faber-idiom-review` / tests) pass with zero new errors or warnings (do not require local `faber` execution when a repo's lane policy delegates compiler checks to CI).
 4. If the target `.fab` files are already clean and idiomatic with no meaningful optimizations, return `complete` directly with a concise audit report.
 
 ## Verify Phase (`phase = "verify"`)
 1. Re-read the updated `.fab` files on `main`, review the completed child issues/PRs, and inspect any `verify_commands` output.
 2. Confirm every planned optimization landed cleanly without regressions, deprecated warnings introduced, or broken behavior.
-3. Return `complete` with a concise summary of what was optimized, or `plan_children` (if under `max_rounds`) only if a concrete optimization was missed or partially applied.
+3. Return `complete` with a concise summary of what was optimized (do not escalate to `needs_human` merely because `verify_commands` is empty when the merged child PRs and CI checks confirm the changes), or `plan_children` (if under `max_rounds`) only if a concrete optimization was missed or partially applied.
