@@ -74,6 +74,10 @@ def _line_number(raw_bytes: bytes, byte_offset: int) -> int:
     return raw_bytes[:max(0, byte_offset)].count(b"\n") + 1
 
 
+class LexCommandError(RuntimeError):
+    """Raised when `faber debug lex` exits non-zero on a source file."""
+
+
 def lex_code_signature(faber_bin: str, file_path: Path, raw_bytes: bytes) -> dict:
     proc = subprocess.run(
         [faber_bin, "debug", "lex", str(file_path)],
@@ -83,7 +87,7 @@ def lex_code_signature(faber_bin: str, file_path: Path, raw_bytes: bytes) -> dic
     )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout).strip()[:400]
-        raise RuntimeError(f"faber debug lex failed for {file_path.name}: {err}")
+        raise LexCommandError(f"faber debug lex failed for {file_path.name}: {err}")
     doc = json.loads(proc.stdout)
     body_offset = int(doc.get("body_byte_offset") or 0)
     body = raw_bytes[body_offset:]
@@ -195,7 +199,19 @@ def verify_explain_pr(
             base_tmp = Path(td) / "base.fab"
             base_tmp.write_bytes(base_bytes)
             before = lex_code_signature(faber_bin, base_tmp, base_bytes)
-        after = lex_code_signature(faber_bin, full, head_bytes)
+        try:
+            after = lex_code_signature(faber_bin, full, head_bytes)
+        except LexCommandError as exc:
+            findings.append({
+                "path": norm,
+                "line": 1,
+                "title": "Document header or lexer error introduced in explain-only PR",
+                "detail": (
+                    f"{exc}. "
+                    "Keep `+++ toml` on line 1 (no comments or blank lines above it) and place all `#` comments inside `+++ faber`."
+                ),
+            })
+            continue
 
         if before["errors"]:
             findings.append({

@@ -124,6 +124,17 @@ class ExplainGuardTests(unittest.TestCase):
                 findings, _ = explain_guard.verify_explain_pr("/usr/local/bin/faber", base_ref, ["demo.fab"], root)
             self.assertTrue(any("Non-code section modified" in f["title"] for f in findings))
 
+            # 7. Head-only `faber debug lex` failure (e.g. comment placed above `+++ toml`, E0465)
+            # produces a blocking finding rather than escaping as an infrastructure error.
+            fab.write_text("# comment above header\n+++ toml\nlocale = \"en\"\n+++ faber\nconst int N = 4\n", encoding="utf-8")
+            def bad_head_header(cmd, **kwargs):
+                if len(cmd) >= 3 and cmd[1] == "debug" and cmd[2] == "lex" and not cmd[3].endswith("base.fab"):
+                    return subprocess.CompletedProcess(cmd, 1, "", "demo.fab: line 2: the +++ toml header must be on line 1")
+                return fake_run(cmd, **kwargs)
+            with mock.patch.object(explain_guard.subprocess, "run", side_effect=bad_head_header):
+                findings, _ = explain_guard.verify_explain_pr("/usr/local/bin/faber", base_ref, ["demo.fab"], root)
+            self.assertTrue(any("Document header or lexer error" in f["title"] and f["line"] == 1 for f in findings))
+
 
 if __name__ == "__main__":
     unittest.main()
