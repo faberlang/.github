@@ -30,7 +30,7 @@ Skip trivial cosmetic churn or speculative rewrites that lack a clear idiomatic/
    - Exact `.fab` file path(s) and function/kernel/line locations.
    - Current code pattern and why it is non-idiomatic or suboptimal (citing the relevant Faber rule/construct).
    - Concrete canonical Faber replacement.
-   - Explicit **Done when** criteria: targeted code matches the canonical Faber replacement, behavior/outputs remain identical, and repository CI checks (`faber check` / `faber-idiom-review` / tests) pass with zero new errors or warnings (do not require local `faber` execution when a repo's lane policy delegates compiler checks to CI).
+   - Explicit **Done when** criteria: targeted code matches the canonical Faber replacement, behavior/outputs remain identical, and locally runnable checks (e.g. `faber check` / unit tests / smoke runs, where permitted by the repo's lane policy) pass with zero new errors or warnings. **Never list remote PR/CI workflows (such as `faber-idiom-review`, `pr-review`, or GitHub Actions checks) as `Done when` items** — those run automatically on the PR, and putting them in `Done when` causes agents to leave them unchecked and open `Refs` progress PRs instead of `Closes`.
 4. If the target `.fab` files are already clean and idiomatic with no meaningful optimizations, return `complete` directly with a concise audit report.
 
 ## Verify Phase (`phase = "verify"`)
