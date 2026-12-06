@@ -190,6 +190,15 @@ def verify_explain_pr(
             before = lex_code_signature(faber_bin, base_tmp, base_bytes)
         after = lex_code_signature(faber_bin, full, head_bytes)
 
+        if before["errors"]:
+            findings.append({
+                "path": norm,
+                "line": None,
+                "title": "Base revision has lexer errors",
+                "detail": f"`faber debug lex` reported lexer error(s) in the base revision: {str(before['errors'][:3])[:300]}",
+            })
+            continue
+
         if after["errors"]:
             findings.append({
                 "path": norm,

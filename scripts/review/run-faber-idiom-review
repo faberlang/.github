@@ -398,31 +398,33 @@ def _fetch_issue_json(repo, num):
         capture_output=True, text=True,
     )
     if r.returncode != 0:
-        return None
+        err = (r.stderr or r.stdout).strip()
+        if re.search(r"\b(?:HTTP\s+)?404\b", err):
+            return None
+        raise RuntimeError(f"gh api repos/{repo}/issues/{num} failed: {err[:300]}")
     try:
         return json.loads(r.stdout)
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise RuntimeError(f"invalid JSON from repos/{repo}/issues/{num}: {exc}") from None
 
 
 def run_explain_only_guard(pr_meta):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import explain_guard
 
-    if not explain_guard.is_explain_only_pr(pr_meta, REPO, _fetch_issue_json):
+    try:
+        is_explain = explain_guard.is_explain_only_pr(pr_meta, REPO, _fetch_issue_json)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"::error::faber-explain-guard issue lookup failed (infrastructure, not a finding): {exc}")
+        return 2
+    if not is_explain:
         return None
 
     has_merge = ensure_merge_base()
     if has_merge:
         base_ref = "HEAD^1"
-        out = run(["git", "diff", "--name-only", "-z", "HEAD^1...HEAD^2"], check=True)
+        out = run(["git", "diff", "--no-renames", "--name-only", "-z", "HEAD^1...HEAD^2"], check=True)
         changed = [p for p in out.split("\0") if p]
-        # Map any renamed PR paths onto the merged tree HEAD when possible.
-        mapped = []
-        for p in changed:
-            if p not in mapped:
-                mapped.append(p)
-        changed = mapped
     else:
         base_ref = os.environ.get("BASE_REF") or "origin/main"
         if subprocess.run(["git", "merge-base", base_ref, "HEAD"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
@@ -432,7 +434,7 @@ def run_explain_only_guard(pr_meta):
             run(["git", "merge-base", base_ref, "HEAD"], check=True)
         merge_base = run(["git", "merge-base", base_ref, "HEAD"], check=True).strip()
         base_ref = merge_base
-        out = run(["git", "diff", "--name-only", "-z", f"{merge_base}..HEAD"], check=True)
+        out = run(["git", "diff", "--no-renames", "--name-only", "-z", f"{merge_base}..HEAD"], check=True)
         changed = [p for p in out.split("\0") if p]
 
     faber_bin = explain_guard.find_faber_bin()

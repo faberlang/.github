@@ -102,6 +102,17 @@ class ExplainGuardTests(unittest.TestCase):
                 findings, _ = explain_guard.verify_explain_pr("/usr/local/bin/faber", base_ref, ["demo.fab"], root)
             self.assertTrue(any("Executable code changed" in f["title"] and "`4`" in f["detail"] and "`5`" in f["detail"] for f in findings))
 
+            # 5. Base lexer error is rejected before token comparison.
+            fab.write_text("+++ toml\nlocale = \"en\"\n+++ faber\nconst int N = 4\n", encoding="utf-8")
+            def bad_base_lex(cmd, **kwargs):
+                if len(cmd) >= 3 and cmd[1] == "debug" and cmd[2] == "lex" and cmd[3].endswith("base.fab"):
+                    out = json.dumps({"frontmatter": {"locale": "en"}, "body_byte_offset": 0, "tokens": [], "errors": ["bad token"]})
+                    return subprocess.CompletedProcess(cmd, 0, out, "")
+                return fake_run(cmd, **kwargs)
+            with mock.patch.object(explain_guard.subprocess, "run", side_effect=bad_base_lex):
+                findings, _ = explain_guard.verify_explain_pr("/usr/local/bin/faber", base_ref, ["demo.fab"], root)
+            self.assertTrue(any("Base revision has lexer errors" in f["title"] for f in findings))
+
 
 if __name__ == "__main__":
     unittest.main()
