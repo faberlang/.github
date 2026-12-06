@@ -89,10 +89,13 @@ def lex_code_signature(faber_bin: str, file_path: Path, raw_bytes: bytes) -> dic
     body = raw_bytes[body_offset:]
     inline_comments = []
     code_tokens = []
+    eof_end = 0
     for tok in doc.get("tokens") or []:
         kind = tok.get("kind") or ""
         span = tok.get("span") or [0, 0]
         start, end = int(span[0]), int(span[1])
+        if end > eof_end:
+            eof_end = end
         line_no = _line_number(raw_bytes, body_offset + start)
         if kind.startswith("InlineLineComment"):
             inline_comments.append((line_no, body[start:end].decode("utf-8", errors="replace")))
@@ -102,11 +105,15 @@ def lex_code_signature(faber_bin: str, file_path: Path, raw_bytes: bytes) -> dic
         norm_kind = _SYMBOL_RE.sub("Symbol(_)", kind)
         text = body[start:end].decode("utf-8", errors="replace")
         code_tokens.append((norm_kind, text, line_no))
+    leading_sections = raw_bytes[:body_offset]
+    trailing_sections = raw_bytes[body_offset + eof_end:].lstrip(b"\r\n")
     return {
         "frontmatter": doc.get("frontmatter"),
         "errors": doc.get("errors") or [],
         "inline_comments": inline_comments,
         "code_tokens": code_tokens,
+        "leading_sections": leading_sections,
+        "trailing_sections": trailing_sections,
     }
 
 
@@ -229,6 +236,17 @@ def verify_explain_pr(
                 "detail": (
                     f"File frontmatter changed from `{before['frontmatter']}` to `{after['frontmatter']}`. "
                     "Frontmatter must remain byte-equivalent in `faber:explain-only` PRs."
+                ),
+            })
+
+        if before["leading_sections"] != after["leading_sections"] or before["trailing_sections"] != after["trailing_sections"]:
+            findings.append({
+                "path": norm,
+                "line": None,
+                "title": "Non-code section modified in explain-only PR",
+                "detail": (
+                    "A document section outside the `+++ faber` body (frontmatter, `+++ text stdin/stdout`, `+++ faber test`, or IR section) changed. "
+                    "`faber:explain-only` PRs must leave all non-code sections untouched."
                 ),
             })
 
