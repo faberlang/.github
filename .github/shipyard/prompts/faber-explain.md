@@ -11,6 +11,7 @@ You are auditing or verifying a **human-readability & commenting pass** over Fab
 ## Faber Comment Syntax Rules (CRITICAL)
 - **`#` line-start comments ONLY** (optional leading indentation matching surrounding code).
 - **NEVER place `#` after code on the same line** — trailing inline comments are a compile error (`E0085`) in Faber.
+- **NEVER place comments or blank lines above `+++ toml`** — the `+++ toml` header MUST remain on line 1 (`E0465`). Put any file-header or section-header explanation inside the `+++ faber` body directly below `+++ faber`.
 - **NEVER use `//` or `/* ... */`** — they are syntax errors in Faber.
 - Keep comment lines wrapped cleanly around 80–90 columns with blank lines separating logical blocks.
 
@@ -38,7 +39,7 @@ Instruct every child issue to write comments combining both layers without clutt
 4. Every child issue body MUST explicitly state:
    - Exact `.fab` file path(s) in scope (and that non-`.fab` files MUST NOT be modified).
    - That full comment rewriting is allowed, but **zero non-comment tokens or frontmatter fields may change**.
-   - The hard Faber comment syntax rule (`#` line-start only; never inline `#` after code `E0085`; never `//` or `/* */`).
+   - The hard Faber comment syntax rules (`#` line-start only; never inline `#` after code `E0085`; never above `+++ toml` on line 1 `E0465`; never `//` or `/* */`).
    - Key domain concepts and first-encounter Faber constructs to explain in that file.
    - Concrete **Done when** criteria:
      - All comments follow the two-layer rubric with no repeated glosses or internal jargon.
