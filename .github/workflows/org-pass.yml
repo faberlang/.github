@@ -1,0 +1,51 @@
+name: Org Pass
+
+on:
+  workflow_call:
+    inputs:
+      issue:
+        required: true
+        type: string
+      label:
+        required: false
+        type: string
+        default: ""
+      event_action:
+        required: false
+        type: string
+        default: ""
+      shipyard_ref:
+        required: false
+        type: string
+        default: "main"
+    secrets:
+      APP_ID:
+        required: false
+      APP_PRIVATE_KEY:
+        required: false
+      FABER_APP_ID:
+        required: false
+      FABER_APP_PRIVATE_KEY:
+        required: false
+      AGENT_TOKEN:
+        required: false
+      SHIPYARD_LLM_ENV:
+        required: false
+      LLM_ENV:
+        required: false
+
+jobs:
+  pass:
+    uses: ianzepp/shipyard/.github/workflows/shipyard-pass.yml@main
+    with:
+      issue: ${{ inputs.issue }}
+      label: ${{ inputs.label }}
+      event_action: ${{ inputs.event_action }}
+      runs_on: '["self-hosted", "faber-plan"]'
+      shipyard_ref: ${{ inputs.shipyard_ref }}
+    secrets:
+      APP_ID: ${{ secrets.APP_ID || secrets.FABER_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY || secrets.FABER_APP_PRIVATE_KEY }}
+      AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
+      SHIPYARD_LLM_ENV: ${{ secrets.SHIPYARD_LLM_ENV }}
+      LLM_ENV: ${{ secrets.LLM_ENV }}

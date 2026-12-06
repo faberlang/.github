@@ -30,4 +30,26 @@ skip_labels = [
   "proof-sim",
   "proof:paper-00",
   "proof-paper-00",
+  "faber:explain",
+  "faber:optimize",
 ]
+
+[passes."faber:explain"]
+role = "cto"
+prompt = "org:.github/shipyard/prompts/faber-explain.md"
+child_labels = ["status:ready", "status:auto", "faber:explain-only"]
+default_priority = "priority:p2"
+max_children = 8
+max_rounds = 2
+
+[passes."faber:optimize"]
+role = "cto"
+prompt = "org:.github/shipyard/prompts/faber-optimize.md"
+skills = [
+  "org:scripts/review/faber-skills/skills/faber/canonical-faber/SKILL.md",
+  "org:scripts/review/faber-skills/skills/faber/references/performance.md",
+]
+child_labels = ["status:ready", "status:auto"]
+default_priority = "priority:p2"
+max_children = 10
+max_rounds = 2
