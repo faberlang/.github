@@ -32,6 +32,18 @@ class ExplainGuardTests(unittest.TestCase):
         pr_other = {"labels": [{"name": "enhancement"}], "body": "Closes #7", "headRefName": "agent/issue-7"}
         self.assertFalse(explain_guard.is_explain_only_pr(pr_other, "faberlang/demos", lambda r, n: {"labels": []}))
 
+    def test_symbol_normalization_handles_truncated_float_text_debug_strings(self):
+        norm = lambda s: explain_guard._SYMBOL_RE.sub("Symbol(_)", s)
+        self.assertEqual(norm("Ident(Symbol(12))"), norm("Ident(Symbol(999))"))
+        self.assertEqual(
+            norm("FloatText { value: 1.5511210043330986e25, text: Symbol(20..."),
+            norm("FloatText { value: 1.5511210043330986e25, text: Symbol(28..."),
+        )
+        self.assertEqual(
+            norm("FloatText { value: 1.5511210043330986e25, text: Symbol(99) }"),
+            norm("FloatText { value: 1.5511210043330986e25, text: Symbol(10..."),
+        )
+
     def test_verify_explain_pr_catches_non_fab_inline_comment_and_token_change(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
