@@ -34,6 +34,6 @@ Skip trivial cosmetic churn or speculative rewrites that lack a clear idiomatic/
 4. If the target `.fab` files are already clean and idiomatic with no meaningful optimizations, return `complete` directly with a concise audit report.
 
 ## Verify Phase (`phase = "verify"`)
-1. Re-read the updated `.fab` files on `main`, review the completed child issues/PRs, and inspect any `verify_commands` output.
-2. Confirm every planned optimization landed cleanly without regressions, deprecated warnings introduced, or broken behavior.
-3. Return `complete` with a concise summary of what was optimized (do not escalate to `needs_human` merely because `verify_commands` is empty when the merged child PRs and CI checks confirm the changes), or `plan_children` (if under `max_rounds`) only if a concrete optimization was missed or partially applied.
+1. Re-read the updated `.fab` files on `main` end-to-end and inspect any `verify_commands` output supplied in the prompt (note: `verify` runs in a read-only file snapshot without `.git` history or GitHub API access; CI checks already ran on each merged child PR before wakeup).
+2. Confirm directly in the current `.fab` files that every planned optimization landed cleanly, comments remain accurate, and no obvious regressions or deprecated warnings remain.
+3. Return `complete` with a concise summary of what was optimized if the files on `main` meet the bar — **do NOT escalate to `needs_human` or `needs:cto` merely because `.git` history, PR diffs, CI statuses, or `verify_commands` are absent from the snapshot**. Return `plan_children` (if under `max_rounds`) only if a concrete optimization was missed or partially applied.
