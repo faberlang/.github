@@ -399,8 +399,6 @@ def _fetch_issue_json(repo, num):
     )
     if r.returncode != 0:
         err = (r.stderr or r.stdout).strip()
-        if re.search(r"\b(?:HTTP\s+)?404\b", err):
-            return None
         raise RuntimeError(f"gh api repos/{repo}/issues/{num} failed: {err[:300]}")
     try:
         return json.loads(r.stdout)
