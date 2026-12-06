@@ -47,9 +47,9 @@ Instruct every child issue to write comments combining both layers without clutt
      - Mechanical verification (`faber debug lex` token equivalence + `faber check`) is enforced by CI (`faber-idiom-review` / `faber-explain-guard`) — **do NOT require the implementing agent to invoke the `faber` binary locally in the checklist** (some repository agent lanes prohibit local `faber` execution, and requiring it causes unnecessary progress PRs).
 
 ## Verify Phase (`phase = "verify"`)
-1. Re-read the updated `.fab` files on `main` end-to-end as if exploring the codebase for the first time.
-2. Check that:
-   - Every target `.fab` file has clear domain walkthrough comments and first-encounter Faber guideposts.
-   - No cryptic internal jargon remains unexplained and no trailing inline `#` comments or broken syntax exist.
-   - The merged child PR diffs touched only `#` comments / blank lines in the scoped `.fab` files (and passed CI checks such as `faber-idiom-review` / `pr-review`, plus any `verify_commands` if configured).
-3. Return `complete` with a concise summary of the commented files if everything meets the bar (do not escalate to `needs_human` merely because `verify_commands` is empty when the merged child PR diff and CI checks confirm comment-only changes), or `plan_children` for a targeted follow-up if any file was missed or remains opaque.
+1. Re-read the updated `.fab` files on `main` end-to-end as if exploring the codebase for the first time (note: `verify` runs in a read-only file snapshot without `.git` history or GitHub API access; comment-only lex equivalence and `faber check` are already enforced by CI before each child PR merges).
+2. Check directly in the current `.fab` files that:
+   - Every target `.fab` file has clear domain walkthrough comments and accurate first-encounter Faber guideposts.
+   - No cryptic internal jargon remains unexplained, `+++ toml` remains on line 1, and no trailing inline `#` comments or broken syntax exist.
+   - Any `verify_commands` output supplied in the prompt (if configured) is clean.
+3. Return `complete` with a concise summary of the commented files if the files on `main` meet the bar — **do NOT escalate to `needs_human` or `needs:cto` merely because `.git` history, PR diffs, CI statuses, or `verify_commands` are absent from the snapshot**. Return `plan_children` (if under `max_rounds`) only if a concrete editorial gap or inaccuracy remains in the files.
