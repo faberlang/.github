@@ -17,7 +17,10 @@ import tempfile
 from pathlib import Path
 
 EXPLAIN_ONLY_LABEL = "faber:explain-only"
-_SYMBOL_RE = re.compile(r"Symbol\(\d+\)")
+# `faber debug lex` truncates long token Debug strings around 60 chars with `...`
+# (e.g. `FloatText { value: 1.5511210043330986e25, text: Symbol(20...`), so normalize
+# both complete `Symbol(N)` / `Symbol(N) }` and truncated `Symbol(N...` forms.
+_SYMBOL_RE = re.compile(r"Symbol\(\d*(?:\)(?:\s*\}|\.{3})?|\.{3})")
 _LINKED_ISSUE_RE = re.compile(
     r"(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s+#(\d+)\b",
     re.IGNORECASE,
