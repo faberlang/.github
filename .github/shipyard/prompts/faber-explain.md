@@ -44,7 +44,7 @@ Instruct every child issue to write comments combining both layers without clutt
    - Concrete **Done when** criteria:
      - All comments follow the two-layer rubric with no repeated glosses or internal jargon.
      - Only `#` comment lines and blank lines changed in the scoped `.fab` file(s); frontmatter, executable code, and any non-code sections (such as `+++ text stdout`) are untouched.
-     - Mechanical verification (`faber debug lex` token equivalence + `faber check`) is enforced by CI (`faber-idiom-review` / `faber-explain-guard`) — **do NOT require the implementing agent to invoke the `faber` binary locally in the checklist** (some repository agent lanes prohibit local `faber` execution, and requiring it causes unnecessary progress PRs).
+     - **Do NOT put remote PR/CI workflows (such as `faber-idiom-review`, `faber-explain-guard`, or `pr-review`) or local `faber` binary invocations into the `Done when` checklist** — CI enforces `faber debug lex` equivalence and `faber check` automatically on the PR, and listing remote or disallowed commands in `Done when` causes agents to leave checkboxes unchecked and open `Refs` progress PRs instead of `Closes`.
 
 ## Verify Phase (`phase = "verify"`)
 1. Re-read the updated `.fab` files on `main` end-to-end as if exploring the codebase for the first time (note: `verify` runs in a read-only file snapshot without `.git` history or GitHub API access; comment-only lex equivalence and `faber check` are already enforced by CI before each child PR merges).
