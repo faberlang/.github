@@ -9,9 +9,9 @@
 <p><strong>Statically typed language for systems and GPU code. One binary compiles the same <code>.fab</code> source to native CPU, Apple Metal, and NVIDIA PTX — with no CUDA toolkit.</strong></p>
 
 <p>
-  <a href="https://faberlang.dev"><img alt="Website" src="https://img.shields.io/badge/web-faberlang.dev-1b46a8?style=flat-square" /></a>
+  <a href="https://faberlang.dev"><img alt="Website" src="https://img.shields.io/badge/web-faberlang.dev-16325b?style=flat-square" /></a>
   <a href="https://faberlang.dev/papers/"><img alt="Technical Papers" src="https://img.shields.io/badge/papers-9%20published-0f6e6e?style=flat-square" /></a>
-  <a href="https://github.com/faberlang/releases/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/faberlang/releases?style=flat-square&label=release&color=1b46a8" /></a>
+  <a href="https://github.com/faberlang/releases/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/faberlang/releases?style=flat-square&label=release&color=16325b" /></a>
   <a href="https://huggingface.co/faberlang"><img alt="Hugging Face" src="https://img.shields.io/badge/datasets-Hugging%20Face-465264?style=flat-square" /></a>
   <a href="https://faberlang.dev/llms.txt"><img alt="llms.txt" src="https://img.shields.io/badge/agents-llms.txt-0f6e6e?style=flat-square" /></a>
   <a href="https://github.com/faberlang/faber"><img alt="License: MIT OR Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-465264?style=flat-square" /></a>
