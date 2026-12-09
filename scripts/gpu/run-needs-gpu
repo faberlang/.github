@@ -43,7 +43,7 @@ EVENT_NAME = os.environ.get("EVENT_NAME", "issues")
 RUN_ID = os.environ.get("RUN_ID", "0")
 RUN_URL = os.environ.get("RUN_URL", "")
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
-TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
+TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]", "shipyard-agents[bot]"}
 _PERM_CACHE: dict[str, bool] = {}
 
 GPU_BACKENDS = {
@@ -84,7 +84,10 @@ GPU_BACKENDS = {
 }
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+_shipyard_tools = os.environ.get("SHIPYARD_TOOLS", "").strip()
+if _shipyard_tools and (Path(_shipyard_tools) / "lib").is_dir():
+    sys.path.insert(0, str(Path(_shipyard_tools) / "lib"))
+sys.path.append(str(Path(__file__).resolve().parents[1] / "lib"))
 import gh_tokens
 
 
@@ -151,19 +154,125 @@ def trigger_label(lb: str, existing: set[str]) -> None:
                 raise
 
 
-def resolve_fast_models(cfg: dict) -> list[tuple[str, str, int]]:
+def _load_shipyard_lib():
+    tools_dir = os.environ.get("SHIPYARD_TOOLS", "").strip()
+    if not tools_dir:
+        return None, None
+    lib_dir = Path(tools_dir) / "lib"
+    if not lib_dir.is_dir():
+        return None, None
+    if str(lib_dir) not in sys.path:
+        sys.path.insert(0, str(lib_dir))
+    import models as shipyard_models
+    import drivers as shipyard_drivers
+    return shipyard_models, shipyard_drivers
+
+
+def resolve_fast_models(
+    cfg: dict,
+    *,
+    models_toml: Path | None = None,
+    work_repo: Path | None = None,
+) -> list[tuple[str, str, int, object | None]]:
+    shipyard_models, shipyard_drivers = _load_shipyard_lib()
+    if shipyard_models is not None and shipyard_drivers is not None:
+        merged_cfg = None
+        if work_repo is not None and (work_repo / ".git").exists():
+            old_cwd = os.getcwd()
+            old_env = os.environ.get("MODELS_TOML")
+            try:
+                if models_toml is not None:
+                    os.environ["MODELS_TOML"] = str(models_toml)
+                os.chdir(work_repo)
+                merged_cfg = shipyard_drivers.load_config(trusted_ref="origin/main")
+            except Exception as exc:
+                print(f"needs-{BACKEND}: trusted_ref models load failed ({exc}); falling back to runner models.toml", file=sys.stderr)
+            finally:
+                os.chdir(old_cwd)
+                if old_env is None:
+                    os.environ.pop("MODELS_TOML", None)
+                else:
+                    os.environ["MODELS_TOML"] = old_env
+        if merged_cfg is None:
+            merged_cfg = shipyard_models.validate_models_config(cfg) if cfg else {}
+        cands = shipyard_models.resolve_candidates(merged_cfg, tier="t2")
+        resolved: list[tuple[str, str, int, object | None]] = []
+        for c in cands:
+            if c.driver != "pi" or not c.provider_cfg.enabled:
+                continue
+            budget_min = max(12, int(round((c.budget_s or 900) / 60)))
+            resolved.append((f"{c.route}/{c.model}", str(c.reasoning or ""), budget_min, c))
+        if resolved:
+            return resolved
+        raise RuntimeError("no enabled pi candidates for tier 't2' in models.toml")
+
     providers = cfg.get("providers") or {}
-    out: list[tuple[str, str, int]] = []
-    for m in sorted(
-        (m for m in (cfg.get("models") or []) if m.get("tier") == "t2" and m.get("enabled", True)),
-        key=lambda m: m.get("order", 99),
-    ):
-        prov = str(m.get("provider", "")).strip()
-        if prov and not providers.get(prov, {}).get("enabled", True):
-            continue
-        route = str(m.get("route") or prov).strip()
-        out.append((f"{route}/{m['model']}", str(m.get("reasoning", "")), max(12, int(m.get("budget_min", 15)))))
-    return out or [("codex/gpt-6.1-terra", "low", 15), ("zai/glm-5.3-flash", "max", 20)]
+    out: list[tuple[str, str, int, object | None]] = []
+    raw_models = cfg.get("models")
+    if isinstance(raw_models, list):
+        for m in sorted(
+            (m for m in raw_models if isinstance(m, dict) and m.get("tier") == "t2" and m.get("enabled", True)),
+            key=lambda m: m.get("order", 99),
+        ):
+            prov = str(m.get("provider", "")).strip()
+            if prov and not providers.get(prov, {}).get("enabled", True):
+                continue
+            route = str(m.get("route") or prov).strip()
+            out.append((f"{route}/{m['model']}", str(m.get("reasoning", "")), max(12, int(m.get("budget_min", 15))), None))
+    if out:
+        return out
+    raise RuntimeError("SHIPYARD_TOOLS is required to resolve unified models.toml")
+
+
+def _prepare_candidate_env(base_env: dict[str, str], candidate, attempt_dir: Path) -> dict[str, str]:
+    env = dict(base_env)
+    if candidate is None:
+        return env
+    shipyard_models, _ = _load_shipyard_lib()
+    p_cfg = candidate.provider_cfg
+    if shipyard_models is not None:
+        env = shipyard_models.build_provider_env(p_cfg, base_env=env)
+    api_key_spec = p_cfg.api_key_env
+    if p_cfg.api_key_file and not api_key_spec:
+        key_val = Path(p_cfg.api_key_file).expanduser().read_text(encoding="utf-8").strip()
+        if not key_val:
+            raise ValueError(f"empty api_key_file for provider {p_cfg.name}")
+        env["SHIPYARD_PROVIDER_API_KEY"] = key_val
+        api_key_spec = "${SHIPYARD_PROVIDER_API_KEY}"
+    needs_dynamic_pi = bool(
+        p_cfg.base_url or p_cfg.base_url_env or p_cfg.api or p_cfg.api_key_env or p_cfg.api_key_file
+        or p_cfg.compat or p_cfg.context_window or p_cfg.max_tokens or p_cfg.reasoning or p_cfg.thinking_level_map
+    )
+    if needs_dynamic_pi:
+        pi_dir = attempt_dir / "pi-agent"
+        pi_dir.mkdir(parents=True, exist_ok=True)
+        env["PI_CODING_AGENT_DIR"] = str(pi_dir)
+        model_entry: dict[str, object] = {"id": candidate.model, "name": candidate.model}
+        if p_cfg.reasoning or candidate.reasoning:
+            model_entry["reasoning"] = True
+        if p_cfg.context_window:
+            model_entry["contextWindow"] = p_cfg.context_window
+        if p_cfg.max_tokens:
+            model_entry["maxTokens"] = p_cfg.max_tokens
+        if p_cfg.thinking_level_map:
+            model_entry["thinkingLevelMap"] = p_cfg.thinking_level_map
+        provider: dict[str, object] = {"models": [model_entry]}
+        url = p_cfg.base_url or (env.get(p_cfg.base_url_env) if p_cfg.base_url_env else None)
+        if url:
+            provider["baseUrl"] = url
+        if p_cfg.api:
+            provider["api"] = p_cfg.api
+        if api_key_spec:
+            provider["apiKey"] = api_key_spec
+        if p_cfg.compat:
+            provider["compat"] = p_cfg.compat
+        models_json = pi_dir / "models.json"
+        models_json.write_text(json.dumps({"providers": {candidate.route: provider}}), encoding="utf-8")
+        models_json.chmod(0o600)
+        skills = Path.home() / ".pi/agent/skills"
+        if skills.is_dir():
+            shutil.copytree(skills, pi_dir / "skills", symlinks=False)
+    return env
 
 
 def record_tokens(token_log: Path, role: str, model: str, thinking: str, events: list[dict]) -> None:
@@ -358,7 +467,7 @@ def find_pi() -> str:
     raise RuntimeError("pi binary not found in PATH or known locations")
 
 
-def run_pi(cfg: dict, spec: dict, work_repo: Path, prompt: str) -> tuple[str, str, str]:
+def run_pi(cfg: dict, spec: dict, work_repo: Path, prompt: str, models_toml: Path | None = None) -> tuple[str, str, str]:
     pi_bin = find_pi()
     target_dir = Path(os.environ.get("CARGO_TARGET_DIR") or spec["default_target_dir"])
     if BACKEND == "metal":
@@ -392,8 +501,18 @@ def run_pi(cfg: dict, spec: dict, work_repo: Path, prompt: str) -> tuple[str, st
         last_err = "no fast models configured"
         prompt_path = Path(td) / "prompt.md"
         prompt_path.write_text(prompt)
-        for model, thinking, budget_min in resolve_fast_models(cfg):
+        for idx, (model, thinking, budget_min, candidate) in enumerate(
+            resolve_fast_models(cfg, models_toml=models_toml, work_repo=work_repo)
+        ):
             print(f"needs-{BACKEND}: invoking {model} (thinking={thinking}, budget={budget_min}m) for {ITEM_KIND}#{ITEM_NUMBER}", flush=True)
+            attempt_dir = Path(td) / f"attempt-{idx}"
+            attempt_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                cand_env = _prepare_candidate_env(env, candidate, attempt_dir)
+            except Exception as exc:
+                last_err = f"{model} env error: {exc}"
+                print(f"needs-{BACKEND}: fallback ({last_err})", file=sys.stderr)
+                continue
             cmd = [
                 pi_bin, "--mode", "json", "--no-session", "-p",
                 "--model", model,
@@ -402,8 +521,10 @@ def run_pi(cfg: dict, spec: dict, work_repo: Path, prompt: str) -> tuple[str, st
             ]
             if thinking:
                 cmd.extend(["--thinking", thinking])
+            if candidate is not None and candidate.provider_cfg.extra_args:
+                cmd.extend(candidate.provider_cfg.extra_args)
             try:
-                proc = subprocess.run(cmd, cwd=work_repo, env=env, capture_output=True, text=True, timeout=budget_min * 60)
+                proc = subprocess.run(cmd, cwd=work_repo, env=cand_env, capture_output=True, text=True, timeout=budget_min * 60)
             except subprocess.TimeoutExpired:
                 last_err = f"{model} timed out after {budget_min}m"
                 print(f"needs-{BACKEND}: {last_err}", file=sys.stderr)
@@ -443,7 +564,8 @@ def main() -> int:
     label = spec["label"]
     models_toml = Path(os.environ.get("MODELS_TOML") or spec["models_toml"])
     cfg = tomllib.loads(models_toml.read_text()) if models_toml.exists() else {}
-    if not cfg.get("flows", {}).get(spec["flow"], True):
+    flows = cfg.get("flows") or {}
+    if not flows.get("llm_enabled", True) or not flows.get(spec["flow"], True):
         print(f"{spec['flow']} flow is paused in models.toml; skipping")
         return 0
 
@@ -505,7 +627,7 @@ def main() -> int:
     if sha is None:
         return 0
     prompt = build_prompt(spec, ctx, comments, files, sha, work_repo)
-    opinion, model, thinking = run_pi(cfg, spec, work_repo, prompt)
+    opinion, model, thinking = run_pi(cfg, spec, work_repo, prompt, models_toml=models_toml)
     verdict, action = parse_verdict(opinion)
 
     host = socket.gethostname().split(".")[0]

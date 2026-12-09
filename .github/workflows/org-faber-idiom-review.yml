@@ -21,6 +21,16 @@ jobs:
           repository: faberlang/.github
           path: _org_tools
           fetch-depth: 1
+      - name: Fetch Shipyard tools
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          dst="$GITHUB_WORKSPACE/_shipyard_tools"
+          rm -rf "$dst" && mkdir -p "$dst"
+          git -C "$dst" init -q
+          git -C "$dst" config core.hooksPath /dev/null
+          git -C "$dst" fetch -q --depth 1 https://github.com/ianzepp/shipyard.git main
+          git -C "$dst" checkout -q FETCH_HEAD
       - name: Prepare lane (PR #${{ inputs.pr }})
         env:
           GH_TOKEN: ${{ github.token }}
@@ -28,6 +38,7 @@ jobs:
           set -euo pipefail
           : "${LANE_DIR:?this runner is not a lane}"
           tools="$GITHUB_WORKSPACE/_org_tools/scripts"
+          ln -sf "$GITHUB_WORKSPACE/_shipyard_tools/orchestration/scripts/agent/pi-json" "$tools/agent/pi-json"
           export LANE_REPO="$LANE_DIR/repos/${GITHUB_REPOSITORY#*/}"
           export LANE_CLONE_URL="https://github.com/${GITHUB_REPOSITORY}.git"
           mkdir -p "$LANE_DIR/repos"

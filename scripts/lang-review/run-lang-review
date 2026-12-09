@@ -21,7 +21,8 @@ MARKER = "<!-- lang-review -->"
 def flow_enabled():
     try:
         with open(MODELS_TOML, "rb") as f:
-            return tomllib.load(f).get("flows", {}).get("lang_review", True)
+            flows = tomllib.load(f).get("flows") or {}
+            return bool(flows.get("llm_enabled", True)) and bool(flows.get("lang_review", True))
     except OSError:
         return True
 
