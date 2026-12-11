@@ -25,7 +25,7 @@ INLINE_DIFF_CAP = 50000
 INCR_DIFF_CAP = 20000
 SCRUB_ENV_KEYS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_READ_TOKEN", "GH_FALLBACK_TOKEN", "APP_TOKEN", "DISPATCH_TOKEN")
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
-TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]"}
+TRUSTED_BOTS = {"github-actions[bot]", "faber-agents[bot]", "faber-romanus-agents[bot]", "shipyard-agents[bot]"}
 DIFF_COMMON = ("-c", "core.quotepath=false", "diff", "-M", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/")
 
 

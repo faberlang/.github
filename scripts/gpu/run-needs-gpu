@@ -43,7 +43,7 @@ EVENT_NAME = os.environ.get("EVENT_NAME", "issues")
 RUN_ID = os.environ.get("RUN_ID", "0")
 RUN_URL = os.environ.get("RUN_URL", "")
 TRUSTED_ASSOC = {"OWNER", "MEMBER", "COLLABORATOR"}
-TRUSTED_BOTS = {"github-actions[bot]", "faber-romanus-agents[bot]", "shipyard-agents[bot]"}
+TRUSTED_BOTS = {"github-actions[bot]", "faber-agents[bot]", "faber-romanus-agents[bot]", "shipyard-agents[bot]"}
 _PERM_CACHE: dict[str, bool] = {}
 
 GPU_BACKENDS = {
