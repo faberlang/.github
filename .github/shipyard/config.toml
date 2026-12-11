@@ -1,7 +1,7 @@
 [repo]
 archetypes = ["github-automation"]
 branch_prefix = "agent"
-trusted_bots = ["github-actions[bot]", "shipyard-agents[bot]", "faber-romanus-agents[bot]"]
+trusted_bots = ["github-actions[bot]", "shipyard-agents[bot]", "faber-agents[bot]", "faber-romanus-agents[bot]"]
 gate_label = "language"
 gate_ruled_label = "language:ruled"
 required_checks = ["pr-review"]
