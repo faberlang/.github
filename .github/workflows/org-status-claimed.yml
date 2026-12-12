@@ -3,6 +3,9 @@ name: Org Status Claimed
 on:
   workflow_call:
     inputs:
+      fleet_gateway:
+        type: string
+        default: ""
       issue:
         required: true
         type: string
@@ -30,6 +33,7 @@ jobs:
   claimed:
     uses: ianzepp/shipyard/.github/workflows/shipyard-status-claimed.yml@main
     with:
+      fleet_gateway: ${{ inputs.fleet_gateway }}
       issue: ${{ inputs.issue }}
       runs_on: '["self-hosted", "faber-agent"]'
       shipyard_ref: ${{ inputs.shipyard_ref }}
